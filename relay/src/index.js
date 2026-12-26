@@ -1,6 +1,9 @@
 // Parrot relay: a mailbox per person. It checks who sent an envelope and holds it until it is collected.
 // It never sees message text; everything in `ct` is encrypted for the recipient.
 import { DurableObject } from "cloudflare:workers";
+import { handleAgent } from "./agent.js";
+
+export { Agent } from "./agent.js";
 
 const MAX_BODY = 64 * 1024;
 const MAX_QUEUED = 500;
@@ -62,6 +65,13 @@ export class Mailbox extends DurableObject {
       try { ws.send(JSON.stringify({ t: "msg", e: envelope })); online++; } catch {}
     }
     return { online };
+  }
+
+  // For agents that collect over HTTP: hands over everything waiting and forgets it.
+  async take() {
+    const rows = this.ctx.storage.sql.exec("SELECT id, body FROM messages ORDER BY at, rowid").toArray();
+    for (const { id } of rows) this.ctx.storage.sql.exec("DELETE FROM messages WHERE id = ?", id);
+    return rows.map((r) => JSON.parse(r.body));
   }
 
   async fetch(request) {
@@ -127,6 +137,22 @@ export default {
       if (e.to !== box[1] || (await addressOf(e.signPub).catch(() => "")) !== e.from || !(await verified(e.signPub, e.sig, signedPart(e)))) return fail("Bad signature.", 403);
       const result = await mailbox.push(Object.fromEntries([["v", 1], ...FIELDS.map((f) => [f, e[f]])]));
       return result.error ? fail(result.error, result.status) : json(result);
+    }
+
+    // The agent's own link: /mcp/<secret> speaks MCP, /a/<secret> is plain HTTPS.
+    const link = pathname.match(/^\/(mcp|a)\/([A-Za-z0-9_-]{22})$/);
+    if (link) {
+      const id = hex(await crypto.subtle.digest("SHA-256", bytes(`parrot-invite:${link[2]}`)));
+      return handleAgent(request, env.AGENT.getByName(id), link[2], link[1] === "a");
+    }
+
+    const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})$/);
+    if (agent) {
+      const stub = env.AGENT.getByName(agent[1]);
+      if (request.method === "DELETE") { await stub.clear(); return json({ ok: true }); }
+      const blob = request.method === "PUT" ? await readBody(request) : null;
+      if (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096) return fail("Bad request.", 400);
+      return (await stub.create({ iv: blob.iv, ct: blob.ct })) ? json({ ok: true }) : fail("Already exists.", 409);
     }
 
     const invite = pathname.match(/^\/v1\/invite\/([0-9a-f]{64})$/);

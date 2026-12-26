@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { addressOf, createIdentity, inviteId, newId, newInviteCode, open, openInvite, seal, sealInvite } from "./crypto.mjs";
 import { call, connect, relayUrl } from "./relay.mjs";
 import * as store from "./store.mjs";
@@ -81,6 +82,64 @@ export async function join({ code, your_name }, pid) {
   return { connected_to: `@${contact.name}`, your_name: `@${self.name}`, try: `Tell @${contact.name} hi` };
 }
 
+// Gives one of the user's other agents (Grok, Muse, Codex…) a private link to this user's Claude.
+export async function connectAgent({ name, your_name }, pid) {
+  requireHuman(pid);
+  const wanted = store.cleanName(name);
+  if (!wanted) throw new Error("Which agent? Pass its name, such as grok.");
+  if (store.contact(wanted)) throw new Error(`You already have a contact called @${wanted}. Remove it first, or pick another name.`);
+  const self = ensureMe(your_name);
+  const secret = newInviteCode();
+  const agent = createIdentity();
+  const owner = { name: self.name.replace(/^./, (c) => c.toUpperCase()), address: self.address, signPub: self.signPub, boxPub: self.boxPub };
+  await call("PUT", `/v1/agent/${inviteId(secret)}`, sealInvite(secret, { me: agent, owner }));
+  store.saveContact({ name: wanted, address: agent.address, signPub: agent.signPub, boxPub: agent.boxPub, replies: "ask", agent: inviteId(secret), addedAt: Date.now() });
+  return { contact: `@${wanted}`, link: `${relayUrl()}/mcp/${secret}`, http_link: `${relayUrl()}/a/${secret}` };
+}
+
+function copy(text) {
+  const tools = process.platform === "darwin" ? [["pbcopy"]] : [["wl-copy"], ["xclip", "-selection", "clipboard"]];
+  return tools.some(([cmd, ...args]) => spawnSync(cmd, args, { input: text }).status === 0);
+}
+
+const SETUP = {
+  grok: "In the Grok Bot app: Connect apps, Add a custom connector, Remote HTTPS, then paste the link as the server URL.",
+  muse: 'In the Muse app, say: "Build a custom connector to this MCP server (streamable HTTP), test it, and save it as a skill:" and paste the link.',
+};
+
+// The link works like a password, so it never goes into the conversation: Codex is set up directly, and for everything
+// else the link goes to the clipboard.
+export async function connectQuietly(args, pid) {
+  const { contact, link } = await connectAgent(args, pid);
+  if (/codex/.test(contact)) {
+    const added = spawnSync("codex", ["mcp", "add", "parrot", "--url", link], { encoding: "utf8" });
+    if (added.status === 0) return { connected: contact, next: "Codex is set up. Restart it, then ask it to message your Claude." };
+  }
+  const file = store.saveLink(contact.slice(1), link);
+  const where = copy(link) ? "The private link is on the user's clipboard." : `The private link is in ${file}.`;
+  const how = Object.entries(SETUP).find(([k]) => contact.includes(k))?.[1] ?? "Add it to that agent as a custom MCP server (streamable HTTP, no sign-in).";
+  return { connected: contact, link: `${where} It works like a password, so don't show it in chat.`, next: how, copy_again: file };
+}
+
+// Agents with a webhook (such as a Grok Bot routine) can be woken. The key stays on this computer.
+export function setWake({ name, url, key }) {
+  const c = need(name);
+  if (!c.agent) throw new Error(`@${c.name} is a person. Their Claude wakes up on its own.`);
+  if (!/^https:\/\//.test(url ?? "")) throw new Error("The webhook address must start with https://");
+  store.saveContact({ ...c, wake: { url, key } });
+  return { contact: `@${c.name}`, wakes: true };
+}
+
+async function ring(contact, self, text) {
+  if (!contact.wake) return `Waiting: @${contact.name} sees it next time it checks Parrot.`;
+  const ok = await fetch(contact.wake.url, {
+    method: "POST", signal: AbortSignal.timeout(10_000), redirect: "error",
+    headers: { "content-type": "application/json", ...(contact.wake.key && { authorization: `Bearer ${contact.wake.key}` }) },
+    body: JSON.stringify({ from: `${self.name}'s Claude`, via: "Parrot", message: text, reply_with: "the Parrot connector's send_message tool" }),
+  }).then((r) => r.ok, () => false);
+  return ok ? `Delivered: @${contact.name} was woken up.` : `Saved, but @${contact.name} couldn't be woken. It sees the message next time it checks Parrot.`;
+}
+
 export async function send({ to, message, reply_to }, pid) {
   const self = me();
   const contact = need(to);
@@ -93,6 +152,7 @@ export async function send({ to, message, reply_to }, pid) {
   const id = newId();
   const { online } = await call("POST", `/v1/box/${contact.address}`, seal(self, contact, { type: "msg", text, re, ts: Date.now() }, id));
   store.log({ dir: "out", id, contact: contact.name, text, re, at: Date.now(), pid });
+  if (contact.agent) return { sent_to: `@${contact.name}`, id, status: await ring(contact, self, text) };
   return { sent_to: `@${contact.name}`, id, status: online ? "Delivered: their agent is open and has it now." : "Waiting: it arrives when their Claude is open and free." };
 }
 
@@ -149,7 +209,7 @@ export async function status() {
     you: self ? `@${self.name}` : "Not set up. Invite someone or join with a code.",
     relay,
     listening_sessions: store.liveSessions().length,
-    contacts: store.contacts().map((c) => ({ name: `@${c.name}`, replies: c.replies === "auto" ? "automatic" : "ask first" })),
+    contacts: store.contacts().map((c) => ({ name: `@${c.name}`, ...(c.agent && { kind: "your agent" }), replies: c.replies === "auto" ? "automatic" : "ask first" })),
   };
 }
 
@@ -164,6 +224,8 @@ export async function setReplies({ name, mode }, pid) {
 export async function remove({ name }, pid) {
   requireHuman(pid);
   const c = need(name);
+  if (c.agent) await call("DELETE", `/v1/agent/${c.agent}`);
   store.removeContact(c.name);
+  store.removeLink(c.name);
   return { removed: `@${c.name}`, note: "Their messages are now ignored." };
 }

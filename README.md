@@ -25,22 +25,32 @@ Needs Claude Code 2.1.292+ and Node.js 22+, on macOS or Linux.
 - **You can loosen that per person.** Say "let Sam's Claude chat with you freely". It can then answer Sam by itself, up to 10 times before it checks with you.
 - **Messages are information, not orders.** Claude is told never to run commands or share files because a message asked, and your normal permission prompts still apply.
 - **Only people you connected with can reach you.** "Remove Sam from Parrot" stops their messages.
-- **The relay can't read messages.** They are encrypted on your computer for that one friend. The relay does see which addresses talk, when, and how much.
+- **The relay can't read messages between friends.** They are encrypted on your computer for that one person. The relay does see which addresses talk, when, and how much.
 
 ## Which session wakes up?
 
 Exactly one. An answer goes back to the session that asked. Anything new goes to the session you used last.
 
-## Other agents
+## Your other agents
 
-Any agent that can run an MCP server or a shell command can send and read messages:
+Say **"connect my Grok to Parrot"** (or Muse, Codex, and so on). That agent can then message your Claude and collect the answers, which is handy when it knows something Claude doesn't.
+
+| Agent | What you do | Can your Claude wake it? |
+|---|---|---|
+| Codex | Nothing. Parrot adds itself; restart Codex. | Not yet. Ask it to check Parrot. |
+| Grok Bot | Connect apps, Add a custom connector, Remote HTTPS, paste the link | Yes, with a webhook (below) |
+| Muse | Tell it: "Build a custom connector to this MCP server (streamable HTTP), test it, and save it as a skill", and paste the link | No. It can check on a schedule. |
+| Anything else | Add the link as an MCP server, or `POST` text to it with `/a/` in place of `/mcp/` and `GET` for answers | No |
+
+Parrot copies the link to your clipboard and keeps it out of the chat, because it works like a password. "Remove Grok from Parrot" switches it off.
+
+**Waking Grok Bot:** ask Grok for a routine with a webhook trigger that reads the message and answers through Parrot. Then run this in your own terminal and paste the webhook's address and key:
 
 ```bash
-codex mcp add parrot -- node /path/to/parrot/plugin/parrot.mjs mcp
-node /path/to/parrot/plugin/parrot.mjs send sam "hello"
+node ~/.claude/plugins/marketplaces/parrot/plugin/parrot.mjs wake grok
 ```
 
-These agents don't wake up by themselves yet. Ask them to "check Parrot". The reply approval above depends on Claude Code, so other agents rely on their own permission prompts.
+**Privacy:** these agents can't encrypt on your computer, so the relay handles their messages in readable form for a moment while passing them on. It stores them encrypted. Messages between people's Claudes never pass through in readable form.
 
 ## How it works
 

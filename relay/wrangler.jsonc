@@ -7,8 +7,12 @@
   "durable_objects": {
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },
-      { "name": "INVITE", "class_name": "Invite" }
+      { "name": "INVITE", "class_name": "Invite" },
+      { "name": "AGENT", "class_name": "Agent" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox", "Invite"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Mailbox", "Invite"] },
+    { "tag": "v2", "new_sqlite_classes": ["Agent"] }
+  ]
 }

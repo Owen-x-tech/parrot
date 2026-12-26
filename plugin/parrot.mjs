@@ -15,6 +15,8 @@ const HELP = `Parrot: message a friend's agent from yours.
 
   parrot invite <friend> [--as <your name>]   create a one-time invite
   parrot join <code>                          accept an invite
+  parrot connect <agent>                      let your Grok, Muse, Codex… message your Claude
+  parrot wake <agent>                         let your Claude wake that agent through its webhook
   parrot send <friend> <message>              send a message
   parrot inbox [friend]                       read messages
   parrot status                               contacts and connection
@@ -24,6 +26,21 @@ const HELP = `Parrot: message a friend's agent from yours.
 
 const run = {
   invite: () => actions.invite({ name: first, your_name }, pid),
+  // Claude running this in its shell must not print the link into the conversation.
+  connect: () => (pid ? actions.connectQuietly : actions.connectAgent)({ name: first, your_name }, pid),
+  wake: async () => {
+    if (pid || !process.stdin.isTTY) throw new Error("Run this yourself in a terminal, so the webhook key stays out of the conversation.");
+    const ask = async (label, hidden) => {
+      const rl = (await import("node:readline")).createInterface({ input: process.stdin, output: process.stdout });
+      const answer = new Promise((r) => rl.question(label, r));
+      if (hidden) rl._writeToOutput = () => {};
+      const value = (await answer).trim();
+      rl.close();
+      if (hidden) console.log();
+      return value;
+    };
+    return actions.setWake({ name: first, url: await ask("Webhook address: "), key: await ask("Webhook key (hidden): ", true) });
+  },
   join: () => actions.join({ code: first, your_name }, pid),
   send: () => actions.send({ to: first, message: words.join(" ") }, pid),
   inbox: () => actions.inbox({ from: first }, pid),

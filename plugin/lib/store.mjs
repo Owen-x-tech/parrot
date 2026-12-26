@@ -7,7 +7,7 @@ import { join } from "node:path";
 export const home = process.env.PARROT_HOME || join(homedir(), ".parrot");
 const at = (...p) => join(home, ...p);
 
-for (const dir of ["", "contacts", "invites", "sessions", "claims"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
+for (const dir of ["", "contacts", "invites", "sessions", "claims", "links"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
 chmodSync(home, 0o700);
 
 function readJson(path) {
@@ -75,3 +75,9 @@ export function messages() {
     return readFileSync(at("messages.jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
   } catch { return []; }
 }
+
+export function saveLink(name, link) {
+  writeFileSync(at("links", `${name}.txt`), `${link}\n`, { mode: 0o600 });
+  return at("links", `${name}.txt`);
+}
+export const removeLink = (name) => rmSync(at("links", `${name}.txt`), { force: true });

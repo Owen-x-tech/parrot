@@ -1,7 +1,8 @@
 // Two people, one stranger, and the real relay running locally. Run: node --test plugin-tests/e2e.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -182,6 +183,50 @@ test("long or hostile text stays on one short line, and the inbox has all of it"
   assert.ok(full.includes("THE END"));
 });
 
+test("your other agents can message your Claude through a private link, and it can be switched off", async () => {
+  owen.close();
+  owen = claude("owen");
+  await listening("owen", 1);
+  await sleep(500);
+  const { link: mcp_link, http_link } = parrot("owen", ["connect", "Grok"]);
+  let n = 0;
+  const rpc = async (method, params) => (await (await fetch(mcp_link, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) })).json()).result;
+  const tool = async (name, args) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text);
+  assert.equal((await rpc("initialize", { protocolVersion: "2025-06-18" })).protocolVersion, "2025-06-18");
+  assert.deepEqual((await rpc("tools/list")).tools.map((t) => t.name), ["send_message", "check_messages"]);
+
+  assert.match((await tool("send_message", { message: "context from grok" })).status, /Delivered: Owen's Claude/);
+  await owen.got("context from grok");
+  assert.ok(owen.lines.some((l) => l.startsWith("Message from @grok")));
+  assert.match(parrot("owen", ["send", "grok", "sneaky"], owen.pid).error, /needs their OK/);
+
+  const waiting = tool("check_messages", { wait_for_reply: true });
+  await sleep(1000);
+  owen.types("yes, answer grok");
+  parrot("owen", ["send", "grok", "thanks grok"], owen.pid);
+  assert.equal((await waiting).messages[0].text, "thanks grok");
+  assert.equal((await tool("check_messages", {})).messages.length, 0);
+
+  assert.match((await (await fetch(http_link, { method: "POST", body: "plain hello" })).json()).status, /Delivered/);
+  await owen.got("plain hello");
+
+  // Claude can ring the agent's webhook.
+  const rings = [];
+  const hook = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { rings.push({ auth: req.headers.authorization, ...JSON.parse(b) }); res.end("{}"); }); });
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r));
+  const file = join(tmp, "owen/contacts/grok.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), wake: { url: `http://127.0.0.1:${hook.address().port}`, key: "test-key" } }));
+  const child = run("node", [cli, "send", "grok", "wake up"], { env: env("owen") });
+  await until(() => rings.length, "webhook");
+  assert.deepEqual([rings[0].auth, rings[0].message], ["Bearer test-key", "wake up"]);
+  child.kill(); hook.close();
+
+  owen.types("disconnect grok");
+  assert.equal(parrot("owen", ["remove", "grok"], owen.pid).removed, "@grok");
+  assert.equal((await fetch(http_link, { method: "POST", body: "still here?" })).status, 404);
+  assert.equal((await fetch(`${RELAY}/mcp/${"A".repeat(22)}`, { method: "POST", body: "{}" })).status, 404);
+});
+
 test("listeners reconnect after the relay goes down, and failed sends say so", async () => {
   await stopRelay();
   assert.match(parrot("owen", ["send", "sam", "into the void"]).error, /Nothing was sent/);
@@ -207,7 +252,7 @@ test("works as an MCP server, and agents without a listener can still check", as
   p.stdout.on("data", (d) => d.toString().split("\n").filter(Boolean).forEach((l) => { const m = JSON.parse(l); answers[m.id] = m.result; }));
   const ask = async (id, method, params) => { p.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`); return until(() => answers[id], method); };
   assert.equal((await ask(1, "initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "codex" } })).protocolVersion, "2025-06-18");
-  assert.deepEqual((await ask(2, "tools/list")).tools.map((t) => t.name), ["send", "inbox", "status", "invite", "join", "set_replies", "remove_contact"]);
+  assert.deepEqual((await ask(2, "tools/list")).tools.map((t) => t.name), ["send", "inbox", "status", "invite", "join", "connect_agent", "set_replies", "remove_contact"]);
   await sleep(500);
   assert.match((await ask(3, "tools/call", { name: "inbox", arguments: {} })).content[0].text, /SECRETPHRASE/);
 });
