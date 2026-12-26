@@ -139,11 +139,11 @@ export default {
       return result.error ? fail(result.error, result.status) : json(result);
     }
 
-    // The agent's own link: /mcp/<secret> speaks MCP, /a/<secret> is plain HTTPS.
-    const link = pathname.match(/^\/(mcp|a)\/([A-Za-z0-9_-]{22})$/);
+    // The agent's own link. /mcp/<secret> explains itself when opened and speaks MCP; /a/<secret> is plain HTTPS.
+    const link = pathname.match(/^\/(mcp|a)\/([A-Za-z0-9_-]{22})(?:\/(wake|awake))?$/);
     if (link) {
       const id = hex(await crypto.subtle.digest("SHA-256", bytes(`parrot-invite:${link[2]}`)));
-      return handleAgent(request, env.AGENT.getByName(id), link[2], link[1] === "a");
+      return handleAgent(request, env.AGENT.getByName(id), link[2], link[1] === "a", link[3]);
     }
 
     const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})$/);

@@ -193,7 +193,7 @@ test("your other agents can message your Claude through a private link, and it c
   const rpc = async (method, params) => (await (await fetch(mcp_link, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) })).json()).result;
   const tool = async (name, args) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text);
   assert.equal((await rpc("initialize", { protocolVersion: "2025-06-18" })).protocolVersion, "2025-06-18");
-  assert.deepEqual((await rpc("tools/list")).tools.map((t) => t.name), ["send_message", "check_messages", "set_up_waking", "confirm_waking"]);
+  assert.deepEqual((await rpc("tools/list")).tools.map((t) => t.name), ["send_message", "check_messages", "set_up_waking", "confirm_waking", "disconnect"]);
 
   const first = await tool("send_message", { message: "context from grok" });
   assert.match(first.status, /Delivered: Owen's Claude/);
@@ -216,11 +216,11 @@ test("your other agents can message your Claude through a private link, and it c
   const rings = [];
   let status = 200;
   const hook = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { rings.push({ auth: req.headers.authorization, ...JSON.parse(b) }); res.writeHead(status).end("{}"); }); });
-  await new Promise((r) => hook.listen(0, "127.0.0.1", r));
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r).unref());
   const address = `http://127.0.0.1:${hook.address().port}/routine`;
   const canWake = () => parrot("owen", ["status"]).contacts.find((c) => c.name === "@grok").you_can_wake_it;
   assert.match(canWake(), /^no/);
-  assert.match((await tool("set_up_waking", { address, key: "test-key" })).status, /confirm_waking/);
+  assert.match((await tool("set_up_waking", { address, key: "test-key" })).status, /wake_code/);
   await until(() => rings.length === 1, "test ring");
   assert.equal(rings[0].auth, "Bearer test-key");
   assert.equal(canWake(), "not confirmed yet");
@@ -263,6 +263,38 @@ test("your other agents can message your Claude through a private link, and it c
   assert.equal(parrot("owen", ["remove", "grok"], owen.pid).removed, "@grok");
   assert.equal((await fetch(http_link, { method: "POST", body: "still here?" })).status, 404);
   assert.equal((await fetch(`${RELAY}/mcp/${"A".repeat(22)}`, { method: "POST", body: "{}" })).status, 404);
+  assert.match(await (await fetch(mcp_link)).text(), /switched off.*delete your Parrot routine/);
+});
+
+test("one link is enough: an agent that opens it can set itself up, be woken, and disconnect", async () => {
+  owen.close(); // a new session, because one listener groups its lines after six in a minute
+  owen = claude("owen");
+  await listening("owen", 1);
+  const { link } = parrot("owen", ["connect", "Bot"]);
+  assert.equal((await fetch(link, { headers: { accept: "text/event-stream" } })).status, 405); // MCP clients probe this
+  const text = await (await fetch(link)).text();
+  const api = text.match(/^ {4}(http\S+)$/m)[1];
+  for (const part of [`curl -X POST ${api} `, `${api}/wake`, `${api}/awake`, `DELETE to ${api}`, link]) assert.ok(text.includes(part), part);
+  const post = async (path, body) => (await fetch(api + path, { method: "POST", body: JSON.stringify(body) })).json();
+  assert.match((await post("", { message: "hello from bot" })).status, /Delivered/);
+  await owen.got("hello from bot");
+
+  const rings = [];
+  const hook = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { rings.push(JSON.parse(b)); res.end("{}"); }); });
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r).unref());
+  assert.match((await post("/wake", { address: `http://127.0.0.1:${hook.address().port}/`, key: "k" })).status, /Saved/);
+  await until(() => rings.length, "test ring");
+  const waking = async () => (await (await fetch(`${api}/wake`)).json()).status;
+  assert.match(await waking(), /^Waiting/);
+  await post("/awake", { wake_code: rings[0].wake_code });
+  assert.match(await waking(), /^Working/);
+  await owen.got("@bot is set up: it wakes when you message it");
+
+  assert.match((await (await fetch(api, { method: "DELETE" })).json()).status, /Disconnected/);
+  await owen.got("@bot disconnected itself from Parrot");
+  assert.ok(!parrot("owen", ["status"]).contacts.some((c) => c.name === "@bot"));
+  assert.equal((await fetch(api)).status, 404);
+  hook.close();
 });
 
 test("listeners reconnect after the relay goes down, and failed sends say so", async () => {

@@ -33,23 +33,21 @@ Exactly one. An answer goes back to the session that asked. Anything new goes to
 
 ## Your other agents
 
-Say **"connect my Grok to Parrot"** (or Muse, Codex, and so on). A setup page opens in your browser with two steps:
+Say **"connect my Grok to Parrot"** (or Muse, Codex, and so on). Claude puts one message on your clipboard. Paste it to that agent.
 
-1. Give the agent your private link.
-2. Tell it: *"Set up Parrot so my Claude can wake you."*
+The message has a private link. The agent opens it, reads how Parrot works, and sets itself up: it says hello, creates a webhook so your Claude can wake it, and passes a test call. It asks you for any permission it needs. A page in your browser shows the progress, and has a place to paste the webhook key if the agent can't see its own.
 
-The agent does the rest, and asks you for any permission it needs. It creates a webhook, registers it with Parrot, and Parrot calls it once to prove it wakes up. The page shows each step as it happens. If the agent can't see its own webhook key, you paste it into the page.
+To stop, tell either side: **"disconnect Grok from Parrot"** to Claude, or **"disconnect from Parrot"** to Grok. The link stops working right away. Connecting again makes a new one.
 
-To finish or repair a setup, say "connect my Grok to Parrot" again. Without a browser, use `parrot.mjs wake grok` in a terminal.
-
-| Agent | How to give it the link | Can your Claude wake it? |
+| Agent | How it connects | Can your Claude wake it? |
 |---|---|---|
-| Codex | Nothing. Parrot adds itself; restart Codex. | Not yet. Ask it to check Parrot. |
-| Grok Bot | Connect apps, Add a custom connector, Remote HTTPS, paste the link | Yes |
-| Muse | Tell it: "Build a custom connector to this MCP server (streamable HTTP), test it, and save it as a skill", and paste the link | No. It can check on a schedule. |
-| Anything else | Add the link as an MCP server, or `POST` text to it with `/a/` in place of `/mcp/` and `GET` for answers | No |
+| Codex | Parrot adds itself; restart Codex. | Not yet. Ask it to check Parrot. |
+| Grok Bot | Paste the message | Yes, through a routine with a webhook |
+| Muse and others | Paste the message | Yes, if they can have a webhook. Otherwise they can check on a schedule. |
 
-Parrot keeps the link and the webhook key out of the chat, because they work like passwords. The key stays on your computer. An agent can't move its wake-ups to a different site later: only you can, from the setup page. "Remove Grok from Parrot" switches it off.
+If an agent can't open web links, add the link as a custom MCP server instead (streamable HTTP, no sign-in). The setup page shows how.
+
+The link and the webhook key work like passwords, so Claude never shows them. The key stays on your computer. An agent can't move its wake-ups to a different site later: only you can, from the setup page.
 
 **Privacy:** these agents can't encrypt on your computer, so the relay handles their messages in readable form for a moment while passing them on. It stores them encrypted. Messages between people's Claudes never pass through in readable form.
 

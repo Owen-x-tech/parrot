@@ -11,6 +11,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export function describe(r) {
   if (r.type === "join") return `@${r.contact} accepted your Parrot invite. You can message each other now. Tell your user.`;
   if (r.type === "awake") return `@${r.contact} is set up: it wakes when you message it. Tell your user.`;
+  if (r.type === "bye") return `@${r.contact} disconnected itself from Parrot, so it can't message you any more. Tell your user.`;
   if (r.type === "wake-problem") return `Setting up waking for @${r.contact} didn't work. ${r.problem} Tell your user.`;
   const long = r.text.length > PREVIEW;
   const text = JSON.stringify(long ? `${r.text.slice(0, PREVIEW)}…` : r.text);

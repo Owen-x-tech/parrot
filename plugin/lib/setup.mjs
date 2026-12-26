@@ -1,9 +1,9 @@
-// The setup page: a small site on this computer only. It gives the user the agent's private link, watches the agent
-// connect, and proves that Claude can wake it. The link and the webhook key never enter a conversation.
+// The setup page: a small site on this computer only. It gives the user the message to paste, watches the agent connect,
+// and proves that Claude can wake it. The link and the webhook key never enter a conversation.
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { ASK_TO_WAKE, howToConnect, setWake, testWake } from "./actions.mjs";
+import { howToConnect, pasteText, setWake, testWake } from "./actions.mjs";
 import { newInviteCode } from "./crypto.mjs";
 import { call, relayUrl } from "./relay.mjs";
 import * as store from "./store.mjs";
@@ -22,7 +22,7 @@ async function state(name) {
   };
 }
 
-export async function startSetup(wanted, onDone) {
+export async function startSetup(wanted, onDone, copied = false) {
   const c = store.contact(wanted);
   if (!c?.agent) throw new Error(`No agent called "${wanted}" is connected.`);
   const { name } = c;
@@ -40,7 +40,7 @@ export async function startSetup(wanted, onDone) {
     const path = req.url.slice(base.length);
     try {
       if (req.method === "GET" && path === "") {
-        const data = { name, link: store.link(name), how: howToConnect(name), ask: ASK_TO_WAKE, image: `${relayUrl()}/parrot.png` };
+        const data = { name, link: store.link(name), how: howToConnect(name), paste: pasteText(store.link(name)), copied, image: `${relayUrl()}/parrot.png` };
         return send(200, PAGE.replace('"DATA"', () => JSON.stringify(data).replace(/</g, "\\u003c")), "text/html; charset=utf-8");
       }
       if (req.method === "GET" && path === "/state") {
@@ -76,6 +76,6 @@ function openBrowser(url) {
 }
 
 // For Claude: opens the page and says only whether that worked, because the page's address leads to the private link.
-export async function openSetup(name) {
-  try { return openBrowser(await startSetup(name)); } catch { return false; }
+export async function openSetup(name, copied) {
+  try { return openBrowser(await startSetup(name, undefined, copied)); } catch { return false; }
 }

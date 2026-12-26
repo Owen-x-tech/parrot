@@ -91,13 +91,14 @@ export async function connectAgent({ name, your_name }, pid) {
   const self = ensureMe(your_name);
   const secret = newInviteCode();
   const agent = createIdentity();
-  const owner = { name: self.name.replace(/^./, (c) => c.toUpperCase()), address: self.address, signPub: self.signPub, boxPub: self.boxPub };
+  const owner = { name: nice(self.name), address: self.address, signPub: self.signPub, boxPub: self.boxPub };
   await call("PUT", `/v1/agent/${inviteId(secret)}`, sealInvite(secret, { me: agent, owner }));
   store.saveContact({ name: wanted, address: agent.address, signPub: agent.signPub, boxPub: agent.boxPub, replies: "ask", agent: inviteId(secret), addedAt: Date.now() });
   store.saveLink(wanted, `${relayUrl()}/mcp/${secret}`);
   return { contact: `@${wanted}`, link: `${relayUrl()}/mcp/${secret}`, http_link: `${relayUrl()}/a/${secret}` };
 }
 
+const nice = (name) => name.replace(/^./, (c) => c.toUpperCase());
 export const isAgent = (name) => Boolean(store.contact(name)?.agent);
 
 function copy(text) {
@@ -111,7 +112,8 @@ const SETUP = {
 };
 
 export const howToConnect = (name) => Object.entries(SETUP).find(([k]) => name.includes(k))?.[1] ?? "Add the link to that agent as a custom MCP server (streamable HTTP, no sign-in).";
-export const ASK_TO_WAKE = "Set up Parrot so my Claude can wake you.";
+// The one thing the user pastes. The link explains the rest to the agent.
+export const pasteText = (link) => `Connect yourself to Parrot, so you and my Claude can message each other. Open this private link and follow it, including the routine that lets my Claude wake you: ${link}`;
 
 // The link works like a password, so it never goes into the conversation: Codex is set up directly, and for everything
 // else the link goes to the clipboard.
@@ -126,9 +128,14 @@ export async function connectQuietly(args, pid, openPage) {
     if (added.status === 0) return { connected: contact, next: "Codex is set up. Restart it, then ask it to message your Claude." };
   }
   const file = store.saveLink(contact.slice(1), link);
-  if (await openPage?.(contact.slice(1))) return { agent: contact, next: `A setup page is open in the user's browser. It walks them through connecting ${contact} and letting you wake it, and checks each step. Parrot tells you when it's finished.` };
-  const where = copy(link) ? "The private link is on the user's clipboard." : `The private link is in ${file}.`;
-  return { agent: contact, link: `${where} It works like a password, so don't show it in chat.`, next: `${howToConnect(contact)} Then tell it: "${ASK_TO_WAKE}"`, copy_again: file };
+  const copied = copy(pasteText(link));
+  const opened = await openPage?.(contact.slice(1), copied);
+  if (!copied && !opened) return { agent: contact, next: `The private link is in ${file}. The user gives it to ${contact} and asks it to open the link and follow it. The link works like a password, so don't show it in chat.` };
+  return {
+    agent: contact,
+    next: `${copied ? `A message for ${contact} is on the user's clipboard. They paste it to ${contact}, and it sets itself up.` : `The user copies a message from the setup page and pastes it to ${contact}, which then sets itself up.`} It contains a private link that works like a password, so don't show it in chat.`,
+    ...(opened && { setup_page: "Open in the user's browser. It shows the progress. Parrot tells you when it's finished." }),
+  };
 }
 
 // Agents with a webhook (such as a Grok Bot routine) can be woken. The agent registers it through its link, or the user
@@ -159,7 +166,7 @@ export async function setWake({ name, url, key }) {
 // the code back.
 export async function testWake(name) {
   const { wake } = need(name);
-  const problem = await ring(wake, { via: "Parrot", wake_code: wake.code, message: "Parrot setup test. Call the Parrot connector's confirm_waking tool with this wake_code, then stop." });
+  const problem = await ring(wake, { via: "Parrot", wake_code: wake.code, message: "Parrot setup test. Send this wake_code back the way your Parrot instructions say, then stop." });
   const now = store.contact(name);
   if (now?.wake?.code === wake.code) store.saveContact({ ...now, wake: { ...now.wake, problem, testedAt: Date.now() } });
   return problem;
@@ -179,13 +186,18 @@ async function ring(wake, body) {
 
 async function wakeUp(contact, self, text) {
   if (!contact.wake) return `Waiting: @${contact.name} sees it next time it checks Parrot.`;
-  const problem = await ring(contact.wake, { from: `${self.name}'s Claude`, via: "Parrot", message: text, reply_with: "the Parrot connector's send_message tool" });
+  const problem = await ring(contact.wake, { from: `${nice(self.name)}'s Claude`, via: "Parrot", message: text });
   return problem ? `Saved, but @${contact.name} couldn't be woken. ${problem} It sees the message next time it checks Parrot.` : `Delivered: @${contact.name} was woken up.`;
 }
 
 // The agent may have read something online that tells it to redirect its messages, so only the user can move an
 // existing webhook to a different site.
 function wakeRequest(contact, body) {
+  if (body.type === "bye") {
+    store.removeContact(contact.name);
+    store.removeLink(contact.name);
+    return { type: "bye", contact: contact.name };
+  }
   if (body.type === "awake") {
     if (!contact.wake || contact.wake.awake || body.code !== contact.wake.code) return null;
     store.saveContact({ ...contact, wake: { ...contact.wake, awake: true, problem: undefined } });
@@ -229,7 +241,7 @@ export function receive(self, envelope, pid) {
     return { type: "join", contact: name };
   }
   const contact = store.contactByAddress(envelope.from);
-  if (contact?.agent && (body.type === "wake" || body.type === "awake")) return wakeRequest(contact, body);
+  if (contact?.agent && ["wake", "awake", "bye"].includes(body.type)) return wakeRequest(contact, body);
   if (body.type !== "msg" || !contact || typeof body.text !== "string") return null;
   const entry = { dir: "in", id: envelope.id, contact: contact.name, text: body.text, re: body.re, at: Date.now(), pid };
   store.log(entry);
@@ -294,5 +306,5 @@ export async function remove({ name }, pid) {
   if (c.agent) await call("DELETE", `/v1/agent/${c.agent}`);
   store.removeContact(c.name);
   store.removeLink(c.name);
-  return { removed: `@${c.name}`, note: "Their messages are now ignored." };
+  return { removed: `@${c.name}`, note: c.agent ? "Its link no longer works. To connect it again, use connect_agent." : "Their messages are now ignored." };
 }
