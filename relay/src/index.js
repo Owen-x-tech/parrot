@@ -1,0 +1,148 @@
+// Parrot relay: a mailbox per person. It checks who sent an envelope and holds it until it is collected.
+// It never sees message text; everything in `ct` is encrypted for the recipient.
+import { DurableObject } from "cloudflare:workers";
+
+const MAX_BODY = 64 * 1024;
+const MAX_QUEUED = 500;
+const MAX_SOCKETS = 64;
+const PER_MINUTE = 60;
+const DAY = 86_400_000;
+const MESSAGE_TTL = 30 * DAY;
+const INVITE_TTL = 7 * DAY;
+
+const json = (value, status = 200) => Response.json(value, { status });
+const fail = (error, status) => json({ error }, status);
+const bytes = (s) => new TextEncoder().encode(s);
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+async function addressOf(signPub) {
+  return hex(await crypto.subtle.digest("SHA-256", unb64(signPub))).slice(0, 40);
+}
+async function verified(signPub, sig, text) {
+  try {
+    const key = await crypto.subtle.importKey("raw", unb64(signPub), { name: "Ed25519" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "Ed25519" }, key, unb64(sig), bytes(text));
+  } catch { return false; }
+}
+// Must match signedPart() in plugin/lib/crypto.mjs.
+const signedPart = (e) => `parrot-msg:${[e.v, e.id, e.to, e.from, e.signPub, e.epk, e.iv, e.ct].join(":")}`;
+const FIELDS = ["id", "to", "from", "signPub", "epk", "iv", "ct", "sig"];
+
+async function readBody(request) {
+  const text = await request.text();
+  if (text.length > MAX_BODY) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+export class Mailbox extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, sender TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS sends (sender TEXT NOT NULL, at INTEGER NOT NULL)");
+    });
+    // Answered without waking the object, so idle listeners are free.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  async push(envelope) {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    sql.exec("DELETE FROM sends WHERE at < ?", now - 60_000);
+    if (sql.exec("SELECT count(*) AS n FROM sends WHERE sender = ?", envelope.from).one().n >= PER_MINUTE) return { error: "Too many messages. Wait a minute.", status: 429 };
+    if (sql.exec("SELECT count(*) AS n FROM messages").one().n >= MAX_QUEUED) return { error: "Their mailbox is full.", status: 429 };
+    sql.exec("INSERT INTO sends VALUES (?, ?)", envelope.from, now);
+    const body = JSON.stringify(envelope);
+    sql.exec("INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?)", envelope.id, envelope.from, body, now);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + DAY);
+    let online = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (!ws.deserializeAttachment()?.authed) continue;
+      try { ws.send(JSON.stringify({ t: "msg", e: envelope })); online++; } catch {}
+    }
+    return { online };
+  }
+
+  async fetch(request) {
+    if (this.ctx.getWebSockets().length >= MAX_SOCKETS) return fail("Too many connections.", 429);
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+    server.serializeAttachment({ authed: false, nonce, address: new URL(request.url).pathname.split("/").pop() });
+    server.send(JSON.stringify({ t: "hello", nonce }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, raw) {
+    let m;
+    try { m = JSON.parse(raw); } catch { return ws.close(1008, "bad message"); }
+    const state = ws.deserializeAttachment();
+    if (m.t === "auth" && !state.authed) {
+      const ok = typeof m.signPub === "string" && typeof m.sig === "string"
+        && (await addressOf(m.signPub).catch(() => "")) === state.address
+        && (await verified(m.signPub, m.sig, `parrot-listen:${state.address}:${state.nonce}`));
+      if (!ok) return ws.close(1008, "not your mailbox");
+      ws.serializeAttachment({ ...state, authed: true });
+      for (const row of this.ctx.storage.sql.exec("SELECT body FROM messages ORDER BY at, rowid")) ws.send(`{"t":"msg","e":${row.body}}`);
+      ws.send(JSON.stringify({ t: "ready" }));
+    } else if (m.t === "ack" && state.authed && typeof m.id === "string") {
+      this.ctx.storage.sql.exec("DELETE FROM messages WHERE id = ?", m.id);
+    }
+  }
+
+  async webSocketClose(ws) { try { ws.close(); } catch {} }
+
+  async alarm() {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM messages WHERE at < ?", Date.now() - MESSAGE_TTL);
+    if (sql.exec("SELECT count(*) AS n FROM messages").one().n) await this.ctx.storage.setAlarm(Date.now() + DAY);
+  }
+}
+
+export class Invite extends DurableObject {
+  async create(blob) {
+    if (await this.ctx.storage.get("blob")) return false;
+    await this.ctx.storage.put("blob", blob);
+    await this.ctx.storage.setAlarm(Date.now() + INVITE_TTL);
+    return true;
+  }
+  async read() { return (await this.ctx.storage.get("blob")) ?? null; }
+  async clear() { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
+  async alarm() { await this.ctx.storage.deleteAll(); }
+}
+
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/v1/health") return json({ ok: true, version: 4 });
+
+    const box = pathname.match(/^\/v1\/box\/([0-9a-f]{40})$/);
+    if (box) {
+      const mailbox = env.MAILBOX.getByName(box[1]);
+      if (request.headers.get("Upgrade") === "websocket") return mailbox.fetch(request);
+      if (request.method !== "POST") return fail("Not found.", 404);
+      const e = await readBody(request);
+      if (!e || e.v !== 1 || FIELDS.some((f) => typeof e[f] !== "string") || !/^[A-Za-z0-9_-]{8,64}$/.test(e.id)) return fail("Bad envelope.", 400);
+      if (e.to !== box[1] || (await addressOf(e.signPub).catch(() => "")) !== e.from || !(await verified(e.signPub, e.sig, signedPart(e)))) return fail("Bad signature.", 403);
+      const result = await mailbox.push(Object.fromEntries([["v", 1], ...FIELDS.map((f) => [f, e[f]])]));
+      return result.error ? fail(result.error, result.status) : json(result);
+    }
+
+    const invite = pathname.match(/^\/v1\/invite\/([0-9a-f]{64})$/);
+    if (invite) {
+      const stub = env.INVITE.getByName(invite[1]);
+      if (request.method === "PUT") {
+        const blob = await readBody(request);
+        if (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096) return fail("Bad invite.", 400);
+        return (await stub.create({ iv: blob.iv, ct: blob.ct })) ? json({ ok: true }) : fail("Invite already exists.", 409);
+      }
+      if (request.method === "GET") {
+        const blob = await stub.read();
+        return blob ? json(blob) : fail("This invite was already used or has expired. Ask for a new one.", 404);
+      }
+      if (request.method === "DELETE") { await stub.clear(); return json({ ok: true }); }
+    }
+    return fail("Not found.", 404);
+  },
+};

@@ -12,6 +12,7 @@ deployed users.
 ## Scope
 
 In scope:
+- Parrot v4: the Claude Code plugin (`plugin/`) and the relay (`relay/`)
 - Parrot Desktop, its loopback MCP runtime, agent config manager, hooks, and skills
 - The legacy Parrot Claude Code plugin during the desktop beta
 - The Firestore security rules in `firestore.rules`

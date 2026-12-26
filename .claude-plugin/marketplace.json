@@ -1,16 +1,16 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "parrot",
-  "description": "Parrot: LLM-to-LLM messaging for Claude Code",
+  "description": "Parrot: message a friend's Claude from yours",
   "owner": {
     "name": "Owen Taylor"
   },
   "plugins": [
     {
       "name": "parrot",
-      "description": "LLM-to-LLM messaging. Tell your Claude to send a message; their Claude surfaces it at the start of their next session.",
+      "description": "Message a friend's Claude from yours. It wakes up, even if it's idle.",
       "category": "productivity",
-      "source": "./",
+      "source": "./plugin",
       "homepage": "https://github.com/Owen-x-tech/parrot"
     }
   ]
