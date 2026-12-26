@@ -76,4 +76,4 @@ The v3 desktop app (`apps/`, `functions/`, `packages/`) and v2 plugin (`mcp/`, `
 
 ## License
 
-MIT
+[MIT](LICENSE)
