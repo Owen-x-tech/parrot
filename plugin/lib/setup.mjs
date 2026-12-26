@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { howToConnect, pasteText, setWake, testWake } from "./actions.mjs";
+import { hidesKey, howToConnect, pasteText, setWake, testWake } from "./actions.mjs";
 import { newInviteCode } from "./crypto.mjs";
 import { call, relayUrl } from "./relay.mjs";
 import * as store from "./store.mjs";
@@ -15,7 +15,7 @@ const pages = new Map();
 async function state(name) {
   const c = store.contact(name);
   if (!c) return { gone: true };
-  const seen = await call("GET", `/v1/agent/${c.agent}`).then((r) => r.seen, () => 0);
+  const seen = await call("GET", `/v1/agent/${c.agent}`, undefined, store.linkSecret(name)).then((r) => r.seen, () => 0);
   return {
     connected: Boolean(seen || c.wake || store.messages().some((m) => m.dir === "in" && m.contact === c.name)),
     wake: c.wake ? { site: c.wake.codex ? "this computer" : new URL(c.wake.url).host, awake: Boolean(c.wake.awake), problem: c.wake.problem, waiting: c.wake.testedAt ? Date.now() - c.wake.testedAt : 0 } : null,
@@ -40,7 +40,7 @@ export async function startSetup(wanted, onDone, copied = false) {
     const path = req.url.slice(base.length);
     try {
       if (req.method === "GET" && path === "") {
-        const data = { name, link: store.link(name), how: howToConnect(name), paste: pasteText(store.link(name)), copied, image: `${relayUrl()}/parrot.png` };
+        const data = { name, link: store.link(name), how: howToConnect(name), hidesKey: hidesKey(name), paste: pasteText(store.link(name)), copied, image: `${relayUrl()}/parrot.png` };
         return send(200, PAGE.replace('"DATA"', () => JSON.stringify(data).replace(/</g, "\\u003c")), "text/html; charset=utf-8");
       }
       if (req.method === "GET" && path === "/state") {

@@ -82,12 +82,13 @@
   $("bird").src = data.image;
   text("title", `Connect ${Name} to Claude.`);
   text("h-paste", `Paste one message to ${Name}`);
-  text("paste-help", `It has a private link that tells ${Name} how to set itself up. ${Name} creates a routine, so Claude can wake it, and may ask you for permission.`);
+  text("paste-help", `It has a private link that tells ${Name} how to set itself up. ${Name} creates a routine, so Claude can wake it, and may ask you for permission.${data.hidesKey ? ` Then you copy one key across, below.` : ""}`);
   text("note", `${data.copied ? "It’s already on your clipboard. " : ""}Keep it private: the link works like a password.`);
   text("how", `${data.how} Then say: “Set up Parrot.”`);
   text("connector-title", `${Name} can’t open the link?`);
-  text("manual-title", `${Name} can’t see its webhook key?`);
-  text("manual-help", `Open the routine ${Name} made, copy the webhook’s address and key, and paste them here. They stay on this computer.`);
+  text("manual-title", data.hidesKey ? "Your step: copy the webhook key" : `${Name} can’t see its webhook key?`);
+  text("manual-help", `${data.hidesKey ? `${Name} can’t see its own key. When it has made its routine, open` : "Open"} the routine${data.hidesKey ? "" : ` ${Name} made`}, copy the webhook’s address and key, and paste them here, not into a chat. They stay on this computer.`);
+  $("manual").open = data.hidesKey;
   text("done-text", `Claude and ${Name} can message and wake each other. Try telling Claude: “Ask ${Name} what it’s working on.” You can close this page.`);
 
   let busy = false;
@@ -98,7 +99,7 @@
     $("again").hidden = !w || w.awake;
     $("done").hidden = !w?.awake;
     $("help").hidden = Boolean(w?.awake);
-    if (!w) text("s-wake", s.connected ? `Waiting for ${Name} to set up its wake-up.` : "");
+    if (!w) text("s-wake", !s.connected ? "" : data.hidesKey ? `Waiting for you to paste the webhook address and key below, once ${Name} has made its routine.` : `Waiting for ${Name} to set up its wake-up.`);
     else if (w.awake) text("s-wake", `Claude called ${Name}, and it woke up.`, "ok");
     else if (w.problem) text("s-wake", w.problem, "bad");
     else if (w.waiting > 90_000) text("s-wake", `The routine started, but ${Name} hasn’t answered. In ${Name}, check that the routine is allowed to run without asking you.`, "bad");

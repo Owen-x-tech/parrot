@@ -83,4 +83,5 @@ export function saveLink(name, link) {
 export function link(name) {
   try { return readFileSync(at("links", `${cleanName(name)}.txt`), "utf8").trim(); } catch { return null; }
 }
+export const linkSecret = (name) => link(name)?.match(/\/mcp\/([\w-]{22})$/)?.[1];
 export const removeLink = (name) => rmSync(at("links", `${name}.txt`), { force: true });

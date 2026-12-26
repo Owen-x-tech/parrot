@@ -35,7 +35,7 @@ export function serve(pid) {
       // The reply rules depend on Claude Code's hook. Other agents rely on their own approval prompts.
       session ??= /claude/i.test(m.params?.clientInfo?.name ?? "") ? process.ppid : undefined;
       const asked = m.params?.protocolVersion;
-      return reply(m.id, { result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", version: "4.4.0" }, instructions: INSTRUCTIONS } });
+      return reply(m.id, { result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", version: "4.4.1" }, instructions: INSTRUCTIONS } });
     }
     if (m.method === "ping") return reply(m.id, { result: {} });
     if (m.method === "tools/list") return reply(m.id, { result: { tools: TOOLS.map(({ run, ...t }) => t) } });

@@ -122,6 +122,8 @@ export class Invite extends DurableObject {
   async alarm() { await this.ctx.storage.deleteAll(); }
 }
 
+const agentId = async (secret) => hex(await crypto.subtle.digest("SHA-256", bytes(`parrot-invite:${secret}`)));
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
@@ -142,13 +144,17 @@ export default {
     // The agent's own link. /mcp/<secret> explains itself when opened and speaks MCP; /a/<secret> is plain HTTPS.
     const link = pathname.match(/^\/(mcp|a)\/([A-Za-z0-9_-]{22})(?:\/(wake|awake))?$/);
     if (link) {
-      const id = hex(await crypto.subtle.digest("SHA-256", bytes(`parrot-invite:${link[2]}`)));
-      return handleAgent(request, env.AGENT.getByName(id), link[2], link[1] === "a", link[3]);
+      return handleAgent(request, env.AGENT.getByName(await agentId(link[2])), link[2], link[1] === "a", link[3]);
     }
 
     const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})$/);
     if (agent) {
       const stub = env.AGENT.getByName(agent[1]);
+      // Knowing the id isn't enough to look at or switch off a link: only the owner and the agent have its secret.
+      if (request.method === "DELETE" || request.method === "GET") {
+        const secret = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{22})$/)?.[1];
+        if (!secret || (await agentId(secret)) !== agent[1]) return fail("This needs the agent's private link. Update Parrot, then try again.", 403);
+      }
       if (request.method === "DELETE") { await stub.clear(); return json({ ok: true }); }
       if (request.method === "GET") { const info = await stub.info(); return info ? json(info) : fail("Not found.", 404); }
       const blob = request.method === "PUT" ? await readBody(request) : null;

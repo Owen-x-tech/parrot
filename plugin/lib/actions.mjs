@@ -113,6 +113,8 @@ const SETUP = {
 };
 
 export const howToConnect = (name) => Object.entries(SETUP).find(([k]) => name.includes(k))?.[1] ?? "Add the link to that agent as a custom MCP server (streamable HTTP, no sign-in).";
+// Grok Bot can make the routine but isn't shown its key, so there the user always copies it across.
+export const hidesKey = (name) => /grok/.test(name);
 // The one thing the user pastes. The link explains the rest to the agent.
 export const pasteText = (link) => `Connect yourself to Parrot, so you and my Claude can message each other. Open this private link and follow it, including the routine that lets my Claude wake you: ${link}`;
 
@@ -140,7 +142,7 @@ export async function connectQuietly(args, pid, openPage) {
   if (!copied && !opened) return { agent: contact, next: `The private link is in ${file}. The user gives it to ${contact} and asks it to open the link and follow it. The link works like a password, so don't show it in chat.` };
   return {
     agent: contact,
-    next: `${copied ? `A message for ${contact} is on the user's clipboard. They paste it to ${contact}, and it sets itself up.` : `The user copies a message from the setup page and pastes it to ${contact}, which then sets itself up.`} It contains a private link that works like a password, so don't show it in chat.`,
+    next: `${copied ? `A message for ${contact} is on the user's clipboard. They paste it to ${contact}, and it sets itself up.` : `The user copies a message from the setup page and pastes it to ${contact}, which then sets itself up.`}${hidesKey(contact) ? " Grok can't see its own webhook key, so there is one more step for the user: when Grok has made its routine, they copy the webhook's address and key from the routine into the setup page, never into a chat." : ""} It contains a private link that works like a password, so don't show it in chat.`,
     ...(opened && { setup_page: "Open in the user's browser. It shows the progress. Parrot tells you when it's finished." }),
   };
 }
@@ -317,8 +319,9 @@ export async function setReplies({ name, mode }, pid) {
 export async function remove({ name }, pid) {
   requireHuman(pid);
   const c = need(name);
-  if (c.agent) await call("DELETE", `/v1/agent/${c.agent}`);
+  const secret = c.agent && store.linkSecret(c.name);
+  if (secret) await call("DELETE", `/v1/agent/${c.agent}`, undefined, secret);
   store.removeContact(c.name);
   store.removeLink(c.name);
-  return { removed: `@${c.name}`, note: c.agent ? "Its link no longer works. To connect it again, use connect_agent." : "Their messages are now ignored." };
+  return { removed: `@${c.name}`, note: secret ? "Its link no longer works. To connect it again, use connect_agent." : "Their messages are now ignored." };
 }

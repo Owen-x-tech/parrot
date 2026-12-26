@@ -247,7 +247,8 @@ test("your other agents can message your Claude through a private link, and it c
   // The setup page: only reachable through its own address, and it covers agents that can't see their own key.
   const setup = run("node", [cli, "setup", "grok"], { env: { ...env("owen"), PARROT_NO_BROWSER: "1" } });
   const page = await new Promise((r) => { let out = ""; setup.stdout.on("data", (d) => { out += d; const m = out.match(/http:\/\/127[^"]+/); if (m) r(m[0]); }); });
-  assert.ok((await (await fetch(page)).text()).includes(mcp_link));
+  const html = await (await fetch(page)).text();
+  assert.ok(html.includes(mcp_link) && html.includes('"hidesKey":true'));
   assert.equal((await fetch(new URL("/", page))).status, 404);
   status = 401;
   const post = async (body) => { const res = await fetch(`${page}/wake`, { method: "POST", body: JSON.stringify(body) }); return [res.status, await res.json()]; };
@@ -258,6 +259,12 @@ test("your other agents can message your Claude through a private link, and it c
   await tool("confirm_waking", { wake_code: rings.at(-1).wake_code });
   await until(async () => (await (await fetch(`${page}/state`)).json()).wake.awake, "setup page to say it's done");
   setup.kill(); hook.close();
+
+  // Someone who only knows the link's id can't look at it or switch it off.
+  const byId = `${RELAY}/v1/agent/${JSON.parse(readFileSync(join(tmp, "owen/contacts/grok.json"))).agent}`;
+  for (const method of ["GET", "DELETE"]) for (const headers of [{}, { authorization: `Bearer ${"A".repeat(22)}` }]) assert.equal((await fetch(byId, { method, headers })).status, 403);
+  assert.ok((await (await fetch(byId, { headers: { authorization: `Bearer ${mcp_link.slice(-22)}` } })).json()).seen);
+  assert.deepEqual(await rpc("ping"), {}); // and the link still works
 
   owen.types("disconnect grok");
   assert.equal(parrot("owen", ["remove", "grok"], owen.pid).removed, "@grok");

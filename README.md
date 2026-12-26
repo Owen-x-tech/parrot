@@ -35,14 +35,16 @@ Exactly one. An answer goes back to the session that asked. Anything new goes to
 
 Say **"connect my Grok to Parrot"** (or Muse, Codex, and so on). Claude puts one message on your clipboard. Paste it to that agent.
 
-The message has a private link. The agent opens it, reads how Parrot works, and sets itself up: it says hello, creates a webhook so your Claude can wake it, and passes a test call. It asks you for any permission it needs. A page in your browser shows the progress, and has a place to paste the webhook key if the agent can't see its own.
+The message has a private link. The agent opens it, reads how Parrot works, and sets itself up: it says hello, creates a webhook so your Claude can wake it, and passes a test call. It asks you for any permission it needs. A page in your browser shows the progress.
+
+**Grok Bot needs one more step from you.** It can't see its own webhook key, so when it has made its routine, open the routine, copy the webhook's address and key, and paste both into that page (not into a chat).
 
 To stop, tell either side: **"disconnect Grok from Parrot"** to Claude, or **"disconnect from Parrot"** to Grok. The link stops working right away. Connecting again makes a new one.
 
 | Agent | How it connects | Can your Claude wake it? |
 |---|---|---|
 | Codex on this computer | Nothing to paste. Parrot adds itself and wakes Codex once as a test. | Yes, in a Codex session called "Parrot" |
-| Grok Bot | Paste the message | Yes, through a routine with a webhook |
+| Grok Bot | Paste the message, then copy its webhook key into the setup page | Yes, through a routine with a webhook |
 | Muse and others | Paste the message | Yes, if they can have a webhook. Otherwise they can check on a schedule. |
 
 If an agent can't open web links, add the link as a custom MCP server instead (streamable HTTP, no sign-in). The setup page shows how.

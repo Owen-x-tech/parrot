@@ -4,7 +4,8 @@ import * as store from "./store.mjs";
 const DEFAULT_RELAY = "https://parrot-relay.taylor-ow.workers.dev";
 export const relayUrl = () => (process.env.PARROT_RELAY || store.identity()?.relay || DEFAULT_RELAY).replace(/\/$/, "");
 
-export async function call(method, path, body) {
+// `secret` is an agent link's secret, which the relay asks for before it says anything about that link or removes it.
+export async function call(method, path, body, secret) {
   let lastError;
   // Retrying is safe: the relay ignores a second copy of the same message id.
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -13,7 +14,8 @@ export async function call(method, path, body) {
     try {
       res = await fetch(relayUrl() + path, {
         method, signal: AbortSignal.timeout(8000),
-        ...(body && { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
+        headers: { ...(body && { "content-type": "application/json" }), ...(secret && { authorization: `Bearer ${secret}` }) },
+        ...(body && { body: JSON.stringify(body) }),
       });
     } catch (e) { lastError = new Error("Can't reach the Parrot relay. Check the internet connection. Nothing was sent."); continue; }
     const data = await res.json().catch(() => ({}));

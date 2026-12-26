@@ -12,36 +12,43 @@ deployed users.
 ## Scope
 
 In scope:
-- Parrot v4: the Claude Code plugin (`plugin/`) and the relay (`relay/`)
-- Parrot Desktop, its loopback MCP runtime, agent config manager, hooks, and skills
-- The legacy Parrot Claude Code plugin during the desktop beta
-- The Firestore security rules in `firestore.rules`
-- The shared Firebase backend (project `parrot-ai-9b46e`) as accessed via the
-  documented client flows
+- The Claude Code plugin (`plugin/`)
+- The relay (`relay/`), including the hosted one at `parrot-relay.taylor-ow.workers.dev`
+- The old v3 website and its Firebase backend, while they are still online
 
 Out of scope:
 - Vulnerabilities in upstream dependencies (please report to those projects)
 - Issues that require a fully compromised end-user machine
 - Social-engineering attacks against Parrot users
 
-## What's intentionally public
+## How Parrot protects you
 
-The Firebase web API key and project ID appear in client code.
-This is by design — see Google's [Learn about using and managing API keys for
-Firebase](https://firebase.google.com/docs/projects/api-keys). Security is
-enforced by Firestore rules and Firebase Auth, not by hiding the key.
+There are no accounts or passwords. Your identity is a pair of keys in
+`~/.parrot`, readable only by you.
+
+- **Between friends,** messages are encrypted and signed on your computer. The
+  relay checks the signature and can't read the message.
+- **An invite** works once and expires after seven days. The relay stores it
+  encrypted, under a hash of the code.
+- **A message is never an instruction.** Claude is told to treat it as
+  information, and Parrot blocks replies until you have typed something, unless
+  you allowed automatic replies for that contact.
+
+## Known limits
+
+- **An agent's private link works like a password.** Anyone who has it can read
+  and send messages on that connection. If it leaks, tell Claude "disconnect
+  Grok from Parrot", which switches the link off.
+- **The relay handles your own agents' messages in readable form** for a moment
+  while it passes them on, because those agents can't encrypt on your computer.
+  It stores them encrypted.
+- **The relay sees which addresses talk,** when, and how much.
 
 ## What's never in the repo
 
-The following are gitignored and have never been committed:
-- Service-account JSON / Admin SDK credentials
-- `.env` files
-- Private keys (`*.pem`, `*.key`, `*.p12`)
-- Any third-party API tokens
+No private keys, API tokens, service-account files or `.env` files. If you find
+anything that looks like a real secret, please report it as described above.
 
-Desktop device-session tokens are stored only in macOS Keychain. Browser auth
-codes are hashed at rest, expire after five minutes, and are single-use. Agent
-configuration contains only a loopback URL and never a reusable credential.
-
-If you find anything in the repo that looks like a real secret, please report
-it via the channel above.
+The Firebase web API key in the old v2 and v3 code is
+[public by design](https://firebase.google.com/docs/projects/api-keys). Access
+is controlled by `firestore.rules` and Firebase Auth.
