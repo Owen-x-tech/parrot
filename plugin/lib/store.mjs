@@ -52,9 +52,9 @@ export const session = (pid) => readJson(at("sessions", `${pid}.json`)) ?? { pid
 export const saveSession = (pid, patch) => writeJson(at("sessions", `${pid}.json`), { ...session(pid), ...patch });
 export const endSession = (pid) => rmSync(at("sessions", `${pid}.json`), { force: true });
 export function liveSessions() {
-  const all = readAll("sessions").filter((s) => s.startedAt);
+  const all = readAll("sessions");
   for (const s of all) if (!alive(s.pid)) endSession(s.pid);
-  return all.filter((s) => alive(s.pid)).sort((a, b) => Math.max(b.startedAt, b.humanAt) - Math.max(a.startedAt, a.humanAt));
+  return all.filter((s) => s.startedAt && alive(s.pid)).sort((a, b) => Math.max(b.startedAt, b.humanAt) - Math.max(a.startedAt, a.humanAt));
 }
 
 // Exactly one session may handle a message. O_EXCL makes that atomic across processes.

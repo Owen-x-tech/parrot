@@ -34,6 +34,7 @@ const run = {
 
 if (command === "mcp") (await import("./lib/mcp.mjs")).serve(pid);
 else if (command === "listen") await (await import("./lib/listen.mjs")).listen(pid ?? process.ppid);
+else if (command === "wait") { await (await import("./lib/listen.mjs")).waitOnce(pid ?? process.ppid); process.exit(0); }
 else if (command === "hook") {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;

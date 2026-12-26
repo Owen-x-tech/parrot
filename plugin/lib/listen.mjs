@@ -1,4 +1,5 @@
-// Runs for as long as a Claude session is open. Each line printed here wakes that session.
+// Listens for messages while a Claude session is open, and wakes that session when one arrives.
+import { execFileSync } from "node:child_process";
 import { receive } from "./actions.mjs";
 import { open } from "./crypto.mjs";
 import { connect } from "./relay.mjs";
@@ -27,22 +28,26 @@ function announcer() {
   };
 }
 
-// 0 means this session should take it now. Others wait their turn in case that session has gone away.
-export function turnFor(pid, re) {
-  const order = store.liveSessions().map((s) => s.pid);
+const RETURN_TIME = 5 * 60_000;
+
+// How long this session should leave a message for a better one. 0 means take it now.
+export function delayFor(pid, re) {
+  const sessions = store.liveSessions();
   const asked = re && store.messages().find((m) => m.dir === "out" && m.id === re)?.pid;
-  if (order.includes(asked)) order.sort((a, b) => (b === asked) - (a === asked));
-  const at = order.indexOf(pid);
-  return at < 0 ? order.length : at;
+  sessions.sort((a, b) => (b.pid === asked) - (a.pid === asked));
+  const place = sessions.findIndex((s) => s.pid === pid);
+  const delay = (place < 0 ? sessions.length : place) * 1200;
+  // The best session is busy with an earlier message and will listen again when it finishes.
+  const best = sessions[0];
+  const returning = best && best.pid !== pid && best.wokeAt && !(best.listener && store.alive(best.listener));
+  return returning ? Math.max(delay, best.wokeAt + RETURN_TIME - Date.now()) : delay;
 }
 
-export async function listen(pid) {
-  const announce = announcer();
+// Hands each message meant for this session to `take`, for as long as Claude is running.
+async function follow(pid, take) {
   store.pruneClaims(60 * 86_400_000);
-  store.saveSession(pid, { startedAt: Date.now() });
-  const quit = () => { store.endSession(pid); process.exit(0); };
-  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, quit);
-  setInterval(() => { if (!store.alive(pid)) quit(); }, 5000);
+  store.saveSession(pid, { startedAt: store.session(pid).startedAt || Date.now(), listener: process.pid, wokeAt: 0 });
+  setInterval(() => { if (!store.alive(pid)) { store.endSession(pid); process.exit(0); } }, 5000);
 
   // Not set up yet: keep watching, so joining works without restarting Claude.
   while (!store.identity()) await wait(1500);
@@ -56,16 +61,45 @@ export async function listen(pid) {
         if (store.claimed(e.id)) return ack();
         let re;
         try { re = open(self, e).re; } catch { return ack(); }
-        await wait(turnFor(pid, re) * 1200);
+        await wait(delayFor(pid, re));
         if (!store.claim(e.id)) return;
         const result = receive(self, e, pid);
-        if (result) announce(describe(result));
         ack();
+        if (result) take(describe(result));
       },
     }));
     failures++;
     await wait(Math.min(30_000, 1000 * 2 ** Math.min(failures - 1, 5)) * (0.7 + Math.random() * 0.6));
   }
+}
+
+// Terminal: a plugin monitor that runs for the whole session.
+export async function listen(pid) {
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => { store.endSession(pid); process.exit(0); });
+  await follow(pid, announcer());
+}
+
+// A script started from a desktop session (claude -p) looks like the desktop app, except in how it was launched.
+// It must not take messages meant for a person.
+function scripted(pid) {
+  try { return /\s(-p|--print)(\s|$)/.test(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })); } catch { return true; }
+}
+
+// Desktop app and VS Code don't run plugin monitors. There, a background hook waits after each turn and wakes
+// Claude by exiting with code 2. The end of that turn starts the next wait.
+export async function waitOnce(pid) {
+  if (!["claude-desktop", "claude-vscode"].includes(process.env.CLAUDE_CODE_ENTRYPOINT) || scripted(pid)) return;
+  const current = store.session(pid).listener;
+  if (current && store.alive(current)) return;
+  const lines = [];
+  await follow(pid, (line) => {
+    if (lines.push(line) > 1) return;
+    // Messages that queued up while away arrive together, so they share one turn.
+    setTimeout(() => {
+      store.saveSession(pid, { listener: 0, wokeAt: Date.now() });
+      process.stderr.write(`Parrot messages:\n${lines.join("\n")}\n`, () => process.exit(2));
+    }, 700);
+  });
 }
 
 // UserPromptSubmit also fires for prompts Claude Code writes itself (such as a Parrot message). Only typed ones count.

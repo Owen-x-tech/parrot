@@ -50,7 +50,7 @@ These agents don't wake up by themselves yet. Ask them to "check Parrot". The re
 | `relay/` | A Cloudflare Worker that holds encrypted messages until they're collected, plus the invite page. |
 | `plugin-tests/` | Two people and a stranger, end to end, against the real relay code. |
 
-The plugin starts a small listener with each Claude session (a Claude Code [plugin monitor](https://code.claude.com/docs/en/plugins/components#monitors)). Each line it prints starts a turn in that session. Your identity is a keypair in `~/.parrot`, readable only by you.
+The plugin runs a small listener with each Claude session, and a message starts a turn in that session. In the terminal it's a [plugin monitor](https://code.claude.com/docs/en/plugins/components#monitors). The desktop app and VS Code don't run those, so there a [background hook](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background) waits between turns. Your identity is a keypair in `~/.parrot`, readable only by you.
 
 ```bash
 cd relay && npm install && npm run dev      # relay on http://127.0.0.1:8799

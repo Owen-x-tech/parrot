@@ -113,6 +113,38 @@ test("with several sessions open, only the last one used wakes, and answers retu
   second.close();
 });
 
+test("a desktop session wakes, listens again, and keeps its place while it is busy", async () => {
+  const proc = run("sleep", ["600"], { stdio: "ignore" });
+  const waitFor = (extra) => {
+    const p = run("node", [cli, "wait"], { env: { ...env("sam", proc.pid), CLAUDE_CODE_ENTRYPOINT: "claude-desktop", ...extra } });
+    let err = "";
+    p.stderr.on("data", (d) => (err += d));
+    return new Promise((r) => p.on("exit", (code) => r({ code, err })));
+  };
+  const script = run("node", ["-e", "setTimeout(() => {}, 600000)", "--", "-p"], { stdio: "ignore" });
+  for (const extra of [{ CLAUDE_CODE_ENTRYPOINT: "cli" }, { CLAUDE_PID: String(script.pid) }]) assert.equal((await waitFor(extra)).code, 0);
+
+  const first = waitFor();
+  await listening("sam", 2);
+  await sleep(1000);
+  parrot("sam", ["hook"], proc.pid, JSON.stringify({ prompt: "hi" }));
+  parrot("owen", ["send", "sam", "to the desktop"]);
+  const woke = await first;
+  assert.equal(woke.code, 2);
+  assert.match(woke.err, /to the desktop/);
+
+  // Busy with that message: the next ones are held for it instead of going to the other session.
+  parrot("owen", ["send", "sam", "second for desktop"]);
+  parrot("owen", ["send", "sam", "third for desktop"]);
+  await sleep(2500);
+  const again = await waitFor();
+  assert.equal(again.code, 2);
+  assert.match(again.err, /second for desktop[^]*third for desktop/);
+  assert.ok(!sam.lines.some((l) => l.includes("desktop")));
+  proc.kill("SIGKILL");
+  parrot("sam", ["hook"], sam.pid, JSON.stringify({ prompt: "back" }));
+});
+
 test("a message sent while they're away arrives once when they come back", async () => {
   sam.close();
   await sleep(500);

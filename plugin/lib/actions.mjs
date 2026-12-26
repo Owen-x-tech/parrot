@@ -93,7 +93,7 @@ export async function send({ to, message, reply_to }, pid) {
   const id = newId();
   const { online } = await call("POST", `/v1/box/${contact.address}`, seal(self, contact, { type: "msg", text, re, ts: Date.now() }, id));
   store.log({ dir: "out", id, contact: contact.name, text, re, at: Date.now(), pid });
-  return { sent_to: `@${contact.name}`, id, status: online ? "Delivered: their agent is open and has it now." : "Waiting: it arrives as soon as they open Claude." };
+  return { sent_to: `@${contact.name}`, id, status: online ? "Delivered: their agent is open and has it now." : "Waiting: it arrives when their Claude is open and free." };
 }
 
 // Decrypts, checks and records one envelope. Returns null for anything that should be dropped.
