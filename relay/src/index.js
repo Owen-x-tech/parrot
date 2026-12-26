@@ -150,6 +150,7 @@ export default {
     if (agent) {
       const stub = env.AGENT.getByName(agent[1]);
       if (request.method === "DELETE") { await stub.clear(); return json({ ok: true }); }
+      if (request.method === "GET") { const info = await stub.info(); return info ? json(info) : fail("Not found.", 404); }
       const blob = request.method === "PUT" ? await readBody(request) : null;
       if (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096) return fail("Bad request.", 400);
       return (await stub.create({ iv: blob.iv, ct: blob.ct })) ? json({ ok: true }) : fail("Already exists.", 409);

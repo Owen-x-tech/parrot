@@ -16,7 +16,8 @@ const HELP = `Parrot: message a friend's agent from yours.
   parrot invite <friend> [--as <your name>]   create a one-time invite
   parrot join <code>                          accept an invite
   parrot connect <agent>                      let your Grok, Muse, Codex… message your Claude
-  parrot wake <agent>                         let your Claude wake that agent through its webhook
+  parrot setup <agent>                        connect it, and let your Claude wake it, from a page in your browser
+  parrot wake <agent>                         the same for waking only, without a browser
   parrot send <friend> <message>              send a message
   parrot inbox [friend]                       read messages
   parrot status                               contacts and connection
@@ -28,6 +29,11 @@ const run = {
   invite: () => actions.invite({ name: first, your_name }, pid),
   // Claude running this in its shell must not print the link into the conversation.
   connect: () => (pid ? actions.connectQuietly : actions.connectAgent)({ name: first, your_name }, pid),
+  setup: async () => {
+    if (pid) throw new Error("Use the connect_agent tool, or ask your user to run this in a terminal.");
+    if (!actions.isAgent(first)) await actions.connectAgent({ name: first, your_name });
+    return { setup_page: await (await import("./lib/setup.mjs")).startSetup(first, () => process.exit(0)), note: "Keep this running until the page says it's done." };
+  },
   wake: async () => {
     if (pid || !process.stdin.isTTY) throw new Error("Run this yourself in a terminal, so the webhook key stays out of the conversation.");
     const ask = async (label, hidden) => {

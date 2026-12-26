@@ -80,4 +80,7 @@ export function saveLink(name, link) {
   writeFileSync(at("links", `${name}.txt`), `${link}\n`, { mode: 0o600 });
   return at("links", `${name}.txt`);
 }
+export function link(name) {
+  try { return readFileSync(at("links", `${cleanName(name)}.txt`), "utf8").trim(); } catch { return null; }
+}
 export const removeLink = (name) => rmSync(at("links", `${name}.txt`), { force: true });

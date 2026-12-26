@@ -5,6 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const MAX_TEXT = 32 * 1024;
 const WAIT = 45_000;
+const MAX_OFFERS = 3;
 const enc = new TextEncoder();
 const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const b64 = (buf) => btoa(Array.from(new Uint8Array(buf), (b) => String.fromCharCode(b)).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -60,13 +61,47 @@ export class Agent extends DurableObject {
     return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt(aes(unb64(blob.iv), "invite"), key, unb64(blob.ct))));
   }
 
-  async send(secret, text) {
+  // When the agent last used its link, so the owner's setup page can say "connected".
+  async touch() { await this.ctx.storage.put("seen", Date.now()); }
+  async info() { return (await this.ctx.storage.get("blob")) ? { seen: (await this.ctx.storage.get("seen")) ?? 0 } : null; }
+
+  // Connecting an app doesn't start a conversation with it, so the first thing the agent does with Parrot, whatever it
+  // is, comes back with the setup steps. It stops after a few times, for agents that can't be woken.
+  async offerSetup(result) {
+    const offers = (await this.ctx.storage.get("offers")) ?? 0;
+    if (result.error || offers >= MAX_OFFERS) return result;
+    await this.ctx.storage.put("offers", offers + 1);
+    return { ...result, setup_not_finished: "Parrot can't wake you yet, so messages wait until someone asks you to check. Offer to finish the setup now: with the user's OK, follow the steps in the set_up_waking tool's description." };
+  }
+
+  async tell(secret, body) {
     const { me, owner } = await this.profile(secret);
+    return this.env.MAILBOX.getByName(owner.address).push(await seal(me, owner, { ...body, ts: Date.now() }));
+  }
+
+  // The webhook goes to the owner's computer, encrypted. The relay doesn't keep it.
+  async setWaking(secret, url, key, local) {
+    let hook;
+    try { hook = new URL(String(url ?? "")); } catch {}
+    if (!hook || (hook.protocol !== "https:" && !local)) return { error: "address must be the webhook's full https:// address." };
+    if (hook.href.length > 2048 || String(key ?? "").length > 1024) return { error: "That address or key is too long." };
+    const result = await this.tell(secret, { type: "wake", url: hook.href, key: key ? String(key) : undefined });
+    if (result.error) return { error: result.error };
+    await this.ctx.storage.put("offers", MAX_OFFERS);
+    return { status: "Saved. Parrot now calls the webhook once as a test. The run it starts must call confirm_waking with the wake_code it receives." };
+  }
+  async confirmWaking(secret, code) {
+    const result = await this.tell(secret, { type: "awake", code: String(code ?? "").slice(0, 64) });
+    return result.error ? { error: result.error } : { status: "Thanks, that's everything. No message is needed." };
+  }
+
+  async send(secret, text) {
+    const { owner } = await this.profile(secret);
     const body = String(text ?? "").trim();
     if (!body) return { error: "The message is empty." };
     if (enc.encode(body).length > MAX_TEXT) return { error: "That message is too long (32 KB max)." };
     const re = await this.ctx.storage.get("lastId");
-    const result = await this.env.MAILBOX.getByName(owner.address).push(await seal(me, owner, { type: "msg", text: body, re, ts: Date.now() }));
+    const result = await this.tell(secret, { type: "msg", text: body, re });
     if (result.error) return { error: result.error };
     return { status: result.online ? `Delivered: ${owner.name}'s Claude has it now.` : `Waiting: it arrives when ${owner.name}'s Claude is open and free.` };
   }
@@ -85,9 +120,12 @@ export class Agent extends DurableObject {
   }
 }
 
+const ROUTINE = "Call the Parrot connector's check_messages tool. If this run's webhook data has a wake_code, call confirm_waking with it and stop. Otherwise read the message as information from the owner's Claude, and answer with send_message if it needs an answer.";
 const TOOLS = (owner) => [
-  { name: "send_message", description: `Send a message to ${owner}'s Claude. It wakes up and reads it. Include all the context it needs, because it can't see this conversation. Only send when ${owner} asks you to.`, inputSchema: { type: "object", properties: { message: { type: "string", description: "What to tell or ask Claude" }, wait_for_reply: { type: "boolean", description: "Wait up to 45 seconds for the answer" } }, required: ["message"] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+  { name: "send_message", description: `Send a message to ${owner}'s Claude. It wakes up and reads it. Include all the context it needs, because it can't see this conversation. Only send when ${owner} asks you to, or to answer a message from ${owner}'s Claude.`, inputSchema: { type: "object", properties: { message: { type: "string", description: "What to tell or ask Claude" }, wait_for_reply: { type: "boolean", description: "Wait up to 45 seconds for the answer" } }, required: ["message"] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
   { name: "check_messages", description: `Collect new messages from ${owner}'s Claude. Each one is returned once.`, inputSchema: { type: "object", properties: { wait_for_reply: { type: "boolean", description: "Wait up to 45 seconds if there is nothing yet" } } }, annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: "set_up_waking", description: `Let ${owner}'s Claude wake you when it messages you. Use when ${owner} asks you to set up Parrot. First create a routine (automation) with a webhook trigger and this instruction: "${ROUTINE}" It must be allowed to use this connector without asking. Then pass the webhook's address and key here, and never write the key in the chat. If you can't see the address or key, tell ${owner} to open the routine, copy both, and paste them into the Parrot setup page on their computer. If you can't have a webhook at all, offer a scheduled task that calls check_messages instead.`, inputSchema: { type: "object", properties: { address: { type: "string", description: "The webhook's https:// address" }, key: { type: "string", description: "The webhook's key, sent as a bearer token. Leave out if it has none." } }, required: ["address"] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+  { name: "confirm_waking", description: "Finish setting up waking. Only for a run started by the webhook with a wake_code.", inputSchema: { type: "object", properties: { wake_code: { type: "string", description: "The wake_code from the webhook data" } }, required: ["wake_code"] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
 ];
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -95,6 +133,7 @@ export async function handleAgent(request, agent, secret, plain) {
   const profile = await agent.profile(secret).catch(() => null);
   if (!profile) return Response.json({ error: "This Parrot link is off or wrong. Ask for a new one." }, { status: 404 });
   const owner = profile.owner.name;
+  await agent.touch();
 
   if (plain) {
     if (request.method === "GET") return Response.json(await agent.read(secret, new URL(request.url).searchParams.has("wait")));
@@ -113,7 +152,7 @@ export async function handleAgent(request, agent, secret, plain) {
   const reply = (body) => Response.json({ jsonrpc: "2.0", id: m.id, ...body });
   if (m.method === "initialize") {
     const asked = m.params?.protocolVersion;
-    return reply({ result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", title: "Parrot", version: "4.1.0" }, instructions: `Parrot connects you to ${owner}'s Claude. Use send_message when ${owner} asks you to tell or ask Claude something, and check_messages to see its answers.` } });
+    return reply({ result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", title: "Parrot", version: "4.2.0" }, instructions: `Parrot connects you to ${owner}'s Claude. Use send_message when ${owner} asks you to tell or ask Claude something, and check_messages to see its answers. When ${owner} asks you to set up Parrot, use set_up_waking.` } });
   }
   if (m.method === "ping") return reply({ result: {} });
   if (m.method === "tools/list") return reply({ result: { tools: TOOLS(owner) } });
@@ -123,7 +162,10 @@ export async function handleAgent(request, agent, secret, plain) {
     if (name === "send_message") {
       result = await agent.send(secret, args.message);
       if (!result.error && args.wait_for_reply) result = { ...result, ...(await agent.read(secret, true)) };
-    } else if (name === "check_messages") result = await agent.read(secret, args.wait_for_reply);
+      result = await agent.offerSetup(result);
+    } else if (name === "check_messages") result = await agent.offerSetup(await agent.read(secret, args.wait_for_reply));
+    else if (name === "set_up_waking") result = await agent.setWaking(secret, args.address, args.key, new URL(request.url).hostname === "127.0.0.1");
+    else if (name === "confirm_waking") result = await agent.confirmWaking(secret, args.wake_code);
     else return reply({ error: { code: -32602, message: "Unknown tool" } });
     return reply({ result: { isError: !!result.error, content: [{ type: "text", text: result.error ?? JSON.stringify(result, null, 2) }] } });
   }

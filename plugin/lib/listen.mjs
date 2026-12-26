@@ -1,6 +1,6 @@
 // Listens for messages while a Claude session is open, and wakes that session when one arrives.
 import { execFileSync } from "node:child_process";
-import { receive } from "./actions.mjs";
+import { handle } from "./actions.mjs";
 import { open } from "./crypto.mjs";
 import { connect } from "./relay.mjs";
 import * as store from "./store.mjs";
@@ -10,6 +10,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function describe(r) {
   if (r.type === "join") return `@${r.contact} accepted your Parrot invite. You can message each other now. Tell your user.`;
+  if (r.type === "awake") return `@${r.contact} is set up: it wakes when you message it. Tell your user.`;
+  if (r.type === "wake-problem") return `Setting up waking for @${r.contact} didn't work. ${r.problem} Tell your user.`;
   const long = r.text.length > PREVIEW;
   const text = JSON.stringify(long ? `${r.text.slice(0, PREVIEW)}…` : r.text);
   const more = long ? ` Cut short: read it all with the parrot inbox tool, id ${r.id}.` : "";
@@ -63,8 +65,9 @@ async function follow(pid, take) {
         try { re = open(self, e).re; } catch { return ack(); }
         await wait(delayFor(pid, re));
         if (!store.claim(e.id)) return;
-        const result = receive(self, e, pid);
+        const handled = handle(self, e, pid);
         ack();
+        const result = await handled;
         if (result) take(describe(result));
       },
     }));

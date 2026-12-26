@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parrot setup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap">
+<style>
+  :root { --yellow: #ffc83d; --plum: #2b1145; --paper: #fffdf6; --blue: #2f62d9; --red: #b51f2e; --green: #1c6b3c; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--yellow); color: var(--plum); font: 400 18px/1.5 "Bricolage Grotesque", system-ui, sans-serif; }
+  body { margin: 0; padding: 48px 24px 64px; }
+  main { width: 100%; max-width: 720px; margin: 0 auto; }
+  header { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+  h1 { margin: 0 0 12px; font-size: clamp(36px, 6.4vw, 60px); line-height: 1; font-weight: 800; letter-spacing: -.035em; text-wrap: balance; }
+  header img { width: 120px; height: 120px; flex: none; }
+  section { background: var(--paper); border-radius: 26px; padding: 26px 28px; margin-bottom: 16px; }
+  h2 { margin: 0 0 6px; font-size: 23px; line-height: 1.25; font-weight: 600; }
+  p { margin: 0 0 16px; max-width: 58ch; }
+  .say { font-weight: 600; font-size: 20px; }
+  .status { margin: 16px 0 0; font-weight: 600; }
+  .ok { color: var(--green); }
+  .bad { color: var(--red); }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 11px 24px; background: var(--blue); color: #fff; cursor: pointer; }
+  button:hover { background: #244fb4; }
+  button:disabled { opacity: .6; cursor: default; }
+  button.plain { background: none; color: var(--blue); padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; font-weight: 600; }
+  form { margin-top: 14px; }
+  label { display: block; font-weight: 600; margin-bottom: 14px; }
+  input { display: block; width: 100%; margin-top: 4px; font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: inherit; background: #fff; border: 2px solid #cbbfd6; border-radius: 12px; padding: 10px 12px; }
+  :focus-visible { outline: 3px solid var(--plum); outline-offset: 3px; }
+  @media (max-width: 560px) { header img { width: 84px; height: 84px; } section { padding: 22px 20px; } button:not(.plain) { width: 100%; } }
+</style>
+<main>
+  <header><h1 id="title"></h1><img id="bird" alt="" width="120" height="120"></header>
+
+  <section>
+    <h2 id="h-link"></h2>
+    <p id="how"></p>
+    <button data-copy="link">Copy private link</button>
+    <p class="status" id="s-link" role="status"></p>
+  </section>
+
+  <section>
+    <h2 id="h-wake"></h2>
+    <p id="say-lead"></p>
+    <p class="say" id="ask"></p>
+    <button data-copy="ask">Copy message</button>
+    <p class="status" id="s-wake" role="status"></p>
+    <button class="plain" id="again" hidden>Test again</button>
+    <details id="manual">
+      <summary id="manual-title"></summary>
+      <form id="form">
+        <p id="manual-help"></p>
+        <label>Webhook address <input name="url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://"></label>
+        <label>Webhook key <input name="key" type="password" autocomplete="off"></label>
+        <button>Save and test</button>
+      </form>
+    </details>
+  </section>
+
+  <section id="done" hidden>
+    <h2>You’re all set.</h2>
+    <p id="done-text"></p>
+  </section>
+</main>
+<script type="module">
+  const data = "DATA";
+  const $ = (id) => document.getElementById(id);
+  const Name = data.name.replace(/-/g, " ").replace(/(^| )[a-z]/g, (c) => c.toUpperCase());
+  const text = (id, value, kind = "") => { const e = $(id); if (e.textContent !== value) e.textContent = value; if (e.classList.contains("status")) e.className = `status ${kind}`; };
+  document.title = `Connect ${Name} to Parrot`;
+  $("bird").src = data.image;
+  text("title", `Connect ${Name} to Claude.`);
+  text("h-link", `1. Give ${Name} your private link`);
+  text("how", data.how);
+  text("h-wake", `2. Let Claude wake ${Name}`);
+  text("say-lead", `Say this to ${Name}. It sets up the rest itself:`);
+  text("ask", `“${data.ask}”`);
+  text("manual-title", `${Name} can’t see its webhook key?`);
+  text("manual-help", `Open the routine ${Name} made, copy the webhook’s address and key, and paste them here. They stay on this computer.`);
+  text("done-text", `Claude and ${Name} can message and wake each other. Try telling Claude: “Ask ${Name} what it’s working on.” You can close this page.`);
+
+  let busy = false;
+  function show(s) {
+    if (s.gone) return text("s-link", `${Name} was removed from Parrot. Close this page.`, "bad");
+    text("s-link", s.connected ? `${Name} is connected.` : `Waiting for ${Name} to connect. Keep this link private: it works like a password.`, s.connected ? "ok" : "");
+    const w = s.wake;
+    $("again").hidden = !w || w.awake;
+    $("done").hidden = !w?.awake;
+    $("manual").hidden = Boolean(w?.awake);
+    if (!w) text("s-wake", s.connected ? `Waiting for ${Name} to set up its wake-up.` : "Do step 1 first.");
+    else if (w.awake) text("s-wake", `Claude called ${Name}, and it woke up.`, "ok");
+    else if (w.problem) text("s-wake", w.problem, "bad");
+    else if (w.waiting > 90_000) text("s-wake", `The routine started, but ${Name} hasn’t answered. In ${Name}, check that the routine may use the Parrot connector without asking you.`, "bad");
+    else text("s-wake", `Calling ${Name}. This can take a minute.`);
+  }
+  async function ask(path, body) {
+    const res = await fetch(`${location.pathname}${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+    const answer = await res.json();
+    if (!res.ok) throw new Error(answer.error);
+    return answer;
+  }
+  let finished = false;
+  async function poll() {
+    if (!busy) try { const s = await ask("/state"); if (!busy) show(s); finished = Boolean(s.wake?.awake); } catch { text("s-wake", "This page lost touch with Parrot. Ask Claude to connect " + Name + " again.", "bad"); }
+    if (!finished) setTimeout(poll, 2000);
+  }
+  poll();
+
+  for (const b of document.querySelectorAll("[data-copy]")) b.onclick = async () => {
+    const label = b.textContent;
+    await navigator.clipboard.writeText(data[b.dataset.copy]);
+    b.textContent = "Copied";
+    setTimeout(() => (b.textContent = label), 2000);
+  };
+  async function act(button, path, body) {
+    busy = button.disabled = true;
+    text("s-wake", `Calling ${Name}…`);
+    try { show(await ask(path, body)); return true; } catch (e) { text("s-wake", e.message, "bad"); } finally { button.disabled = false; setTimeout(() => (busy = false), 4000); }
+  }
+  $("again").onclick = () => act($("again"), "/test", {});
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    if (await act(form.querySelector("button"), "/wake", { url: form.url.value, key: form.key.value })) { form.reset(); $("manual").open = false; }
+  };
+</script>

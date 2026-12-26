@@ -1,7 +1,7 @@
 // Two people, one stranger, and the real relay running locally. Run: node --test plugin-tests/e2e.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,9 +193,11 @@ test("your other agents can message your Claude through a private link, and it c
   const rpc = async (method, params) => (await (await fetch(mcp_link, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) })).json()).result;
   const tool = async (name, args) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text);
   assert.equal((await rpc("initialize", { protocolVersion: "2025-06-18" })).protocolVersion, "2025-06-18");
-  assert.deepEqual((await rpc("tools/list")).tools.map((t) => t.name), ["send_message", "check_messages"]);
+  assert.deepEqual((await rpc("tools/list")).tools.map((t) => t.name), ["send_message", "check_messages", "set_up_waking", "confirm_waking"]);
 
-  assert.match((await tool("send_message", { message: "context from grok" })).status, /Delivered: Owen's Claude/);
+  const first = await tool("send_message", { message: "context from grok" });
+  assert.match(first.status, /Delivered: Owen's Claude/);
+  assert.match(first.setup_not_finished, /set_up_waking/); // whatever it does first starts the setup
   await owen.got("context from grok");
   assert.ok(owen.lines.some((l) => l.startsWith("Message from @grok")));
   assert.match(parrot("owen", ["send", "grok", "sneaky"], owen.pid).error, /needs their OK/);
@@ -210,16 +212,52 @@ test("your other agents can message your Claude through a private link, and it c
   assert.match((await (await fetch(http_link, { method: "POST", body: "plain hello" })).json()).status, /Delivered/);
   await owen.got("plain hello");
 
-  // Claude can ring the agent's webhook.
+  // The agent registers its own webhook. Parrot tests it, and the woken agent confirms with the code it was sent.
   const rings = [];
-  const hook = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { rings.push({ auth: req.headers.authorization, ...JSON.parse(b) }); res.end("{}"); }); });
+  let status = 200;
+  const hook = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { rings.push({ auth: req.headers.authorization, ...JSON.parse(b) }); res.writeHead(status).end("{}"); }); });
   await new Promise((r) => hook.listen(0, "127.0.0.1", r));
-  const file = join(tmp, "owen/contacts/grok.json");
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), wake: { url: `http://127.0.0.1:${hook.address().port}`, key: "test-key" } }));
-  const child = run("node", [cli, "send", "grok", "wake up"], { env: env("owen") });
-  await until(() => rings.length, "webhook");
-  assert.deepEqual([rings[0].auth, rings[0].message], ["Bearer test-key", "wake up"]);
-  child.kill(); hook.close();
+  const address = `http://127.0.0.1:${hook.address().port}/routine`;
+  const canWake = () => parrot("owen", ["status"]).contacts.find((c) => c.name === "@grok").you_can_wake_it;
+  assert.match(canWake(), /^no/);
+  assert.match((await tool("set_up_waking", { address, key: "test-key" })).status, /confirm_waking/);
+  await until(() => rings.length === 1, "test ring");
+  assert.equal(rings[0].auth, "Bearer test-key");
+  assert.equal(canWake(), "not confirmed yet");
+  await tool("confirm_waking", { wake_code: "a-wrong-code" });
+  await sleep(500);
+  assert.equal(canWake(), "not confirmed yet");
+  await tool("confirm_waking", { wake_code: rings[0].wake_code });
+  await owen.got("@grok is set up: it wakes when you message it");
+  assert.equal(canWake(), "yes");
+
+  assert.equal((await tool("check_messages", {})).setup_not_finished, undefined);
+
+  // From then on, a message rings it.
+  owen.types("tell grok to wake up");
+  const woken = JSON.parse(await new Promise((r) => { let out = ""; const p = run("node", [cli, "send", "grok", "wake up"], { env: env("owen", owen.pid) }); p.stdout.on("data", (d) => (out += d)); p.on("exit", () => r(out)); }));
+  assert.match(woken.status, /was woken up/);
+  assert.deepEqual([rings[1].auth, rings[1].message], ["Bearer test-key", "wake up"]);
+
+  // The agent can't quietly move its wake-ups to another site.
+  await tool("set_up_waking", { address: "https://elsewhere.example.com/hook", key: "x" });
+  await owen.got("asked to be woken at a different site (elsewhere.example.com)");
+  assert.equal(JSON.parse(readFileSync(join(tmp, "owen/contacts/grok.json"))).wake.url, address);
+
+  // The setup page: only reachable through its own address, and it covers agents that can't see their own key.
+  const setup = run("node", [cli, "setup", "grok"], { env: { ...env("owen"), PARROT_NO_BROWSER: "1" } });
+  const page = await new Promise((r) => { let out = ""; setup.stdout.on("data", (d) => { out += d; const m = out.match(/http:\/\/127[^"]+/); if (m) r(m[0]); }); });
+  assert.ok((await (await fetch(page)).text()).includes(mcp_link));
+  assert.equal((await fetch(new URL("/", page))).status, 404);
+  status = 401;
+  const post = async (body) => { const res = await fetch(`${page}/wake`, { method: "POST", body: JSON.stringify(body) }); return [res.status, await res.json()]; };
+  assert.deepEqual(await post({ url: address, key: "bad" }), [400, { error: "The webhook refused the key. Copy it again." }]);
+  status = 200;
+  assert.equal((await post({ url: address, key: "pasted-key" }))[1].wake.awake, false);
+  assert.equal(rings.at(-1).auth, "Bearer pasted-key");
+  await tool("confirm_waking", { wake_code: rings.at(-1).wake_code });
+  await until(async () => (await (await fetch(`${page}/state`)).json()).wake.awake, "setup page to say it's done");
+  setup.kill(); hook.close();
 
   owen.types("disconnect grok");
   assert.equal(parrot("owen", ["remove", "grok"], owen.pid).removed, "@grok");

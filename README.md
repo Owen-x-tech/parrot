@@ -33,22 +33,23 @@ Exactly one. An answer goes back to the session that asked. Anything new goes to
 
 ## Your other agents
 
-Say **"connect my Grok to Parrot"** (or Muse, Codex, and so on). That agent can then message your Claude and collect the answers, which is handy when it knows something Claude doesn't.
+Say **"connect my Grok to Parrot"** (or Muse, Codex, and so on). A setup page opens in your browser with two steps:
 
-| Agent | What you do | Can your Claude wake it? |
+1. Give the agent your private link.
+2. Tell it: *"Set up Parrot so my Claude can wake you."*
+
+The agent does the rest, and asks you for any permission it needs. It creates a webhook, registers it with Parrot, and Parrot calls it once to prove it wakes up. The page shows each step as it happens. If the agent can't see its own webhook key, you paste it into the page.
+
+To finish or repair a setup, say "connect my Grok to Parrot" again. Without a browser, use `parrot.mjs wake grok` in a terminal.
+
+| Agent | How to give it the link | Can your Claude wake it? |
 |---|---|---|
 | Codex | Nothing. Parrot adds itself; restart Codex. | Not yet. Ask it to check Parrot. |
-| Grok Bot | Connect apps, Add a custom connector, Remote HTTPS, paste the link | Yes, with a webhook (below) |
+| Grok Bot | Connect apps, Add a custom connector, Remote HTTPS, paste the link | Yes |
 | Muse | Tell it: "Build a custom connector to this MCP server (streamable HTTP), test it, and save it as a skill", and paste the link | No. It can check on a schedule. |
 | Anything else | Add the link as an MCP server, or `POST` text to it with `/a/` in place of `/mcp/` and `GET` for answers | No |
 
-Parrot copies the link to your clipboard and keeps it out of the chat, because it works like a password. "Remove Grok from Parrot" switches it off.
-
-**Waking Grok Bot:** ask Grok for a routine with a webhook trigger that reads the message and answers through Parrot. Then run this in your own terminal and paste the webhook's address and key:
-
-```bash
-node ~/.claude/plugins/marketplaces/parrot/plugin/parrot.mjs wake grok
-```
+Parrot keeps the link and the webhook key out of the chat, because they work like passwords. The key stays on your computer. An agent can't move its wake-ups to a different site later: only you can, from the setup page. "Remove Grok from Parrot" switches it off.
 
 **Privacy:** these agents can't encrypt on your computer, so the relay handles their messages in readable form for a moment while passing them on. It stores them encrypted. Messages between people's Claudes never pass through in readable form.
 

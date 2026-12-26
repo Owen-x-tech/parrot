@@ -94,8 +94,11 @@ export async function connectAgent({ name, your_name }, pid) {
   const owner = { name: self.name.replace(/^./, (c) => c.toUpperCase()), address: self.address, signPub: self.signPub, boxPub: self.boxPub };
   await call("PUT", `/v1/agent/${inviteId(secret)}`, sealInvite(secret, { me: agent, owner }));
   store.saveContact({ name: wanted, address: agent.address, signPub: agent.signPub, boxPub: agent.boxPub, replies: "ask", agent: inviteId(secret), addedAt: Date.now() });
+  store.saveLink(wanted, `${relayUrl()}/mcp/${secret}`);
   return { contact: `@${wanted}`, link: `${relayUrl()}/mcp/${secret}`, http_link: `${relayUrl()}/a/${secret}` };
 }
+
+export const isAgent = (name) => Boolean(store.contact(name)?.agent);
 
 function copy(text) {
   const tools = process.platform === "darwin" ? [["pbcopy"]] : [["wl-copy"], ["xclip", "-selection", "clipboard"]];
@@ -107,37 +110,93 @@ const SETUP = {
   muse: 'In the Muse app, say: "Build a custom connector to this MCP server (streamable HTTP), test it, and save it as a skill:" and paste the link.',
 };
 
+export const howToConnect = (name) => Object.entries(SETUP).find(([k]) => name.includes(k))?.[1] ?? "Add the link to that agent as a custom MCP server (streamable HTTP, no sign-in).";
+export const ASK_TO_WAKE = "Set up Parrot so my Claude can wake you.";
+
 // The link works like a password, so it never goes into the conversation: Codex is set up directly, and for everything
 // else the link goes to the clipboard.
-export async function connectQuietly(args, pid) {
-  const { contact, link } = await connectAgent(args, pid);
+// `openPage` shows the setup page (setup.mjs) in the user's browser. Asking again for the same agent reopens it.
+export async function connectQuietly(args, pid, openPage) {
+  requireHuman(pid);
+  const known = store.contact(args.name);
+  const again = known?.agent && store.link(known.name);
+  const { contact, link } = again ? { contact: `@${known.name}`, link: again } : await connectAgent(args, pid);
   if (/codex/.test(contact)) {
     const added = spawnSync("codex", ["mcp", "add", "parrot", "--url", link], { encoding: "utf8" });
     if (added.status === 0) return { connected: contact, next: "Codex is set up. Restart it, then ask it to message your Claude." };
   }
   const file = store.saveLink(contact.slice(1), link);
+  if (await openPage?.(contact.slice(1))) return { agent: contact, next: `A setup page is open in the user's browser. It walks them through connecting ${contact} and letting you wake it, and checks each step. Parrot tells you when it's finished.` };
   const where = copy(link) ? "The private link is on the user's clipboard." : `The private link is in ${file}.`;
-  const how = Object.entries(SETUP).find(([k]) => contact.includes(k))?.[1] ?? "Add it to that agent as a custom MCP server (streamable HTTP, no sign-in).";
-  return { connected: contact, link: `${where} It works like a password, so don't show it in chat.`, next: how, copy_again: file };
+  return { agent: contact, link: `${where} It works like a password, so don't show it in chat.`, next: `${howToConnect(contact)} Then tell it: "${ASK_TO_WAKE}"`, copy_again: file };
 }
 
-// Agents with a webhook (such as a Grok Bot routine) can be woken. The key stays on this computer.
-export function setWake({ name, url, key }) {
+// Agents with a webhook (such as a Grok Bot routine) can be woken. The agent registers it through its link, or the user
+// pastes it into the setup page. The key stays on this computer.
+const PRIVATE = /^(localhost|[\d.]+|\[.*\]|[^.]+|.*\.(localhost|local|internal|lan|home\.arpa))$/i;
+function hookUrl(url) {
+  let u;
+  try { u = new URL(String(url ?? "").trim()); } catch {}
+  const testing = /^http:\/\/127\.0\.0\.1:/.test(relayUrl());
+  if (!u || (!testing && (u.protocol !== "https:" || u.username || PRIVATE.test(u.hostname.replace(/\.$/, ""))))) throw new Error("The webhook address must be a public https:// address.");
+  return u;
+}
+
+function saveWake(c, url, key) {
+  store.saveContact({ ...c, wake: { url: url.href, key: String(key ?? "").trim() || undefined, code: newId() } });
+}
+
+export async function setWake({ name, url, key }) {
   const c = need(name);
   if (!c.agent) throw new Error(`@${c.name} is a person. Their Claude wakes up on its own.`);
-  if (!/^https:\/\//.test(url ?? "")) throw new Error("The webhook address must start with https://");
-  store.saveContact({ ...c, wake: { url, key } });
-  return { contact: `@${c.name}`, wakes: true };
+  saveWake(c, hookUrl(url), key);
+  const problem = await testWake(c.name);
+  if (problem) throw new Error(problem);
+  return { contact: `@${c.name}`, status: `The webhook works. Waiting for @${c.name} to answer.` };
 }
 
-async function ring(contact, self, text) {
-  if (!contact.wake) return `Waiting: @${contact.name} sees it next time it checks Parrot.`;
-  const ok = await fetch(contact.wake.url, {
+// Returns what went wrong, or undefined. "Accepted" only means a run started: the agent proves it is awake by sending
+// the code back.
+export async function testWake(name) {
+  const { wake } = need(name);
+  const problem = await ring(wake, { via: "Parrot", wake_code: wake.code, message: "Parrot setup test. Call the Parrot connector's confirm_waking tool with this wake_code, then stop." });
+  const now = store.contact(name);
+  if (now?.wake?.code === wake.code) store.saveContact({ ...now, wake: { ...now.wake, problem, testedAt: Date.now() } });
+  return problem;
+}
+
+async function ring(wake, body) {
+  const res = await fetch(wake.url, {
     method: "POST", signal: AbortSignal.timeout(10_000), redirect: "error",
-    headers: { "content-type": "application/json", ...(contact.wake.key && { authorization: `Bearer ${contact.wake.key}` }) },
-    body: JSON.stringify({ from: `${self.name}'s Claude`, via: "Parrot", message: text, reply_with: "the Parrot connector's send_message tool" }),
-  }).then((r) => r.ok, () => false);
-  return ok ? `Delivered: @${contact.name} was woken up.` : `Saved, but @${contact.name} couldn't be woken. It sees the message next time it checks Parrot.`;
+    headers: { "content-type": "application/json", ...(wake.key && { authorization: `Bearer ${wake.key}` }) },
+    body: JSON.stringify(body),
+  }).catch(() => null);
+  if (res?.ok) return undefined;
+  if (!res) return "The webhook address didn't answer.";
+  if (res.status === 401 || res.status === 403) return "The webhook refused the key. Copy it again.";
+  return `The webhook returned an error (${res.status}). Check that the routine is switched on.`;
+}
+
+async function wakeUp(contact, self, text) {
+  if (!contact.wake) return `Waiting: @${contact.name} sees it next time it checks Parrot.`;
+  const problem = await ring(contact.wake, { from: `${self.name}'s Claude`, via: "Parrot", message: text, reply_with: "the Parrot connector's send_message tool" });
+  return problem ? `Saved, but @${contact.name} couldn't be woken. ${problem} It sees the message next time it checks Parrot.` : `Delivered: @${contact.name} was woken up.`;
+}
+
+// The agent may have read something online that tells it to redirect its messages, so only the user can move an
+// existing webhook to a different site.
+function wakeRequest(contact, body) {
+  if (body.type === "awake") {
+    if (!contact.wake || contact.wake.awake || body.code !== contact.wake.code) return null;
+    store.saveContact({ ...contact, wake: { ...contact.wake, awake: true, problem: undefined } });
+    return { type: "awake", contact: contact.name };
+  }
+  try {
+    const url = hookUrl(body.url);
+    if (contact.wake && new URL(contact.wake.url).host !== url.host) throw new Error(`It asked to be woken at a different site (${url.host}). Nothing changed. If your user wants that, reopen its setup page with connect_agent.`);
+    saveWake(contact, url, body.key);
+    return { type: "wake", contact: contact.name };
+  } catch (e) { return { type: "wake-problem", contact: contact.name, problem: e.message }; }
 }
 
 export async function send({ to, message, reply_to }, pid) {
@@ -152,7 +211,7 @@ export async function send({ to, message, reply_to }, pid) {
   const id = newId();
   const { online } = await call("POST", `/v1/box/${contact.address}`, seal(self, contact, { type: "msg", text, re, ts: Date.now() }, id));
   store.log({ dir: "out", id, contact: contact.name, text, re, at: Date.now(), pid });
-  if (contact.agent) return { sent_to: `@${contact.name}`, id, status: await ring(contact, self, text) };
+  if (contact.agent) return { sent_to: `@${contact.name}`, id, status: await wakeUp(contact, self, text) };
   return { sent_to: `@${contact.name}`, id, status: online ? "Delivered: their agent is open and has it now." : "Waiting: it arrives when their Claude is open and free." };
 }
 
@@ -170,21 +229,29 @@ export function receive(self, envelope, pid) {
     return { type: "join", contact: name };
   }
   const contact = store.contactByAddress(envelope.from);
+  if (contact?.agent && (body.type === "wake" || body.type === "awake")) return wakeRequest(contact, body);
   if (body.type !== "msg" || !contact || typeof body.text !== "string") return null;
   const entry = { dir: "in", id: envelope.id, contact: contact.name, text: body.text, re: body.re, at: Date.now(), pid };
   store.log(entry);
   return { type: "msg", ...entry, replies: contact.replies };
 }
 
+// Like receive, but also tests a new webhook. Success stays quiet: the agent's own confirmation follows.
+export async function handle(self, envelope, pid) {
+  const result = receive(self, envelope, pid);
+  if (result?.type !== "wake") return result;
+  const problem = await testWake(result.contact);
+  return problem ? { type: "wake-problem", contact: result.contact, problem } : null;
+}
+
 // For agents with no background listener (Codex and others): collect whatever is waiting, once.
 export async function collect(pid) {
   const self = me();
   return new Promise((resolve) => {
-    let got = 0;
     const stop = connect(self, {
-      onMessage: (e, ack) => { if (store.claim(e.id) && receive(self, e, pid)) got++; ack(); },
+      onMessage: (e, ack) => { if (store.claim(e.id)) handle(self, e, pid).catch(() => {}); ack(); },
       onReady: () => setTimeout(() => stop(), 100),
-      onClose: () => { clearTimeout(limit); resolve(got); },
+      onClose: () => { clearTimeout(limit); resolve(); },
     });
     const limit = setTimeout(() => stop(), 6000);
   });
@@ -209,7 +276,7 @@ export async function status() {
     you: self ? `@${self.name}` : "Not set up. Invite someone or join with a code.",
     relay,
     listening_sessions: store.liveSessions().length,
-    contacts: store.contacts().map((c) => ({ name: `@${c.name}`, ...(c.agent && { kind: "your agent" }), replies: c.replies === "auto" ? "automatic" : "ask first" })),
+    contacts: store.contacts().map((c) => ({ name: `@${c.name}`, ...(c.agent && { kind: "your agent", you_can_wake_it: !c.wake ? "no (connect_agent opens its setup page)" : c.wake.problem ?? (c.wake.awake ? "yes" : "not confirmed yet") }), replies: c.replies === "auto" ? "automatic" : "ask first" })),
   };
 }
 
