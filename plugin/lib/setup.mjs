@@ -18,7 +18,7 @@ async function state(name) {
   const seen = await call("GET", `/v1/agent/${c.agent}`).then((r) => r.seen, () => 0);
   return {
     connected: Boolean(seen || c.wake || store.messages().some((m) => m.dir === "in" && m.contact === c.name)),
-    wake: c.wake ? { site: new URL(c.wake.url).host, awake: Boolean(c.wake.awake), problem: c.wake.problem, waiting: c.wake.testedAt ? Date.now() - c.wake.testedAt : 0 } : null,
+    wake: c.wake ? { site: c.wake.codex ? "this computer" : new URL(c.wake.url).host, awake: Boolean(c.wake.awake), problem: c.wake.problem, waiting: c.wake.testedAt ? Date.now() - c.wake.testedAt : 0 } : null,
   };
 }
 

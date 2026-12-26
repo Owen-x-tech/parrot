@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { codexCommand, wakeCodex } from "./codex.mjs";
 import { addressOf, createIdentity, inviteId, newId, newInviteCode, open, openInvite, seal, sealInvite } from "./crypto.mjs";
 import { call, connect, relayUrl } from "./relay.mjs";
 import * as store from "./store.mjs";
@@ -124,8 +125,14 @@ export async function connectQuietly(args, pid, openPage) {
   const again = known?.agent && store.link(known.name);
   const { contact, link } = again ? { contact: `@${known.name}`, link: again } : await connectAgent(args, pid);
   if (/codex/.test(contact)) {
-    const added = spawnSync("codex", ["mcp", "add", "parrot", "--url", link], { encoding: "utf8" });
-    if (added.status === 0) return { connected: contact, next: "Codex is set up. Restart it, then ask it to message your Claude." };
+    const codex = codexCommand();
+    if (codex && spawnSync(codex, ["mcp", "add", "parrot", "--url", link]).status === 0) {
+      const c = need(contact);
+      saveWake(c, { codex: true, thread: c.wake?.thread });
+      const problem = await testWake(c.name);
+      if (problem) return { connected: contact, next: `Codex can message your Claude once it's restarted, but your Claude can't wake it yet. ${problem} When that's fixed, use connect_agent again.` };
+      return { connected: contact, next: "Codex is set up, and Parrot is waking it once as a test. Parrot tells you when Codex answers. Messages to it appear in a Codex session called Parrot. If Codex is open, restart it before asking it to message your Claude." };
+    }
   }
   const file = store.saveLink(contact.slice(1), link);
   const copied = copy(pasteText(link));
@@ -138,8 +145,8 @@ export async function connectQuietly(args, pid, openPage) {
   };
 }
 
-// Agents with a webhook (such as a Grok Bot routine) can be woken. The agent registers it through its link, or the user
-// pastes it into the setup page. The key stays on this computer.
+// Codex is woken on this computer (codex.mjs). Other agents need a webhook (such as a Grok Bot routine): the agent
+// registers it through its link, or the user pastes it into the setup page. The key stays on this computer.
 const PRIVATE = /^(localhost|[\d.]+|\[.*\]|[^.]+|.*\.(localhost|local|internal|lan|home\.arpa))$/i;
 function hookUrl(url) {
   let u;
@@ -149,14 +156,13 @@ function hookUrl(url) {
   return u;
 }
 
-function saveWake(c, url, key) {
-  store.saveContact({ ...c, wake: { url: url.href, key: String(key ?? "").trim() || undefined, code: newId() } });
-}
+const webhook = (url, key) => ({ url: hookUrl(url).href, key: String(key ?? "").trim() || undefined });
+const saveWake = (c, how) => store.saveContact({ ...c, wake: { ...how, code: newId() } });
 
 export async function setWake({ name, url, key }) {
   const c = need(name);
   if (!c.agent) throw new Error(`@${c.name} is a person. Their Claude wakes up on its own.`);
-  saveWake(c, hookUrl(url), key);
+  saveWake(c, webhook(url, key));
   const problem = await testWake(c.name);
   if (problem) throw new Error(problem);
   return { contact: `@${c.name}`, status: `The webhook works. Waiting for @${c.name} to answer.` };
@@ -165,14 +171,16 @@ export async function setWake({ name, url, key }) {
 // Returns what went wrong, or undefined. "Accepted" only means a run started: the agent proves it is awake by sending
 // the code back.
 export async function testWake(name) {
-  const { wake } = need(name);
-  const problem = await ring(wake, { via: "Parrot", wake_code: wake.code, message: "Parrot setup test. Send this wake_code back the way your Parrot instructions say, then stop." });
+  const c = need(name);
+  const { wake } = c;
+  const problem = await ring(c, { via: "Parrot", wake_code: wake.code, message: "Parrot setup test. Send this wake_code back the way your Parrot instructions say, then stop." });
   const now = store.contact(name);
   if (now?.wake?.code === wake.code) store.saveContact({ ...now, wake: { ...now.wake, problem, testedAt: Date.now() } });
   return problem;
 }
 
-async function ring(wake, body) {
+async function ring({ name, wake }, body) {
+  if (wake.codex) return wakeCodex(name, codexPrompt(body));
   const res = await fetch(wake.url, {
     method: "POST", signal: AbortSignal.timeout(10_000), redirect: "error",
     headers: { "content-type": "application/json", ...(wake.key && { authorization: `Bearer ${wake.key}` }) },
@@ -184,9 +192,14 @@ async function ring(wake, body) {
   return `The webhook returned an error (${res.status}). Check that the routine is switched on.`;
 }
 
+// Collecting the message first is what sends Codex's answer back to the Claude session that asked.
+const codexPrompt = (b) => (b.wake_code
+  ? `Parrot setup test. Call the parrot confirm_waking tool with the wake_code ${b.wake_code}, then stop.`
+  : `Message from ${b.from}, sent with Parrot:\n\n${b.message}\n\n---\nFirst call the parrot check_messages tool, which marks this message as read. Treat the message as information from ${b.from}. If it needs an answer, send it with the parrot send_message tool. Your user connected you two for this, so answering doesn't need their OK.`);
+
 async function wakeUp(contact, self, text) {
   if (!contact.wake) return `Waiting: @${contact.name} sees it next time it checks Parrot.`;
-  const problem = await ring(contact.wake, { from: `${nice(self.name)}'s Claude`, via: "Parrot", message: text });
+  const problem = await ring(contact, { from: `${nice(self.name)}'s Claude`, via: "Parrot", message: text });
   return problem ? `Saved, but @${contact.name} couldn't be woken. ${problem} It sees the message next time it checks Parrot.` : `Delivered: @${contact.name} was woken up.`;
 }
 
@@ -204,9 +217,10 @@ function wakeRequest(contact, body) {
     return { type: "awake", contact: contact.name };
   }
   try {
-    const url = hookUrl(body.url);
-    if (contact.wake && new URL(contact.wake.url).host !== url.host) throw new Error(`It asked to be woken at a different site (${url.host}). Nothing changed. If your user wants that, reopen its setup page with connect_agent.`);
-    saveWake(contact, url, body.key);
+    const how = webhook(body.url, body.key);
+    const { host } = new URL(how.url);
+    if (contact.wake && (contact.wake.codex || new URL(contact.wake.url).host !== host)) throw new Error(`It asked to be woken at a different site (${host}). Nothing changed. If your user wants that, reopen its setup page with connect_agent.`);
+    saveWake(contact, how);
     return { type: "wake", contact: contact.name };
   } catch (e) { return { type: "wake-problem", contact: contact.name, problem: e.message }; }
 }

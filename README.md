@@ -41,11 +41,13 @@ To stop, tell either side: **"disconnect Grok from Parrot"** to Claude, or **"di
 
 | Agent | How it connects | Can your Claude wake it? |
 |---|---|---|
-| Codex | Parrot adds itself; restart Codex. | Not yet. Ask it to check Parrot. |
+| Codex on this computer | Nothing to paste. Parrot adds itself and wakes Codex once as a test. | Yes, in a Codex session called "Parrot" |
 | Grok Bot | Paste the message | Yes, through a routine with a webhook |
 | Muse and others | Paste the message | Yes, if they can have a webhook. Otherwise they can check on a schedule. |
 
 If an agent can't open web links, add the link as a custom MCP server instead (streamable HTTP, no sign-in). The setup page shows how.
+
+**Codex:** each message starts a turn with your own Codex settings, and uses your Codex plan. Nobody is there to approve anything, so if Codex asks for more access, Parrot says no. If Codex is already open, restart it before asking it to message your Claude, and reopen the Parrot session to see new messages. Needs codex-cli 0.151.0+ or the ChatGPT desktop app.
 
 The link and the webhook key work like passwords, so Claude never shows them. The key stays on your computer. An agent can't move its wake-ups to a different site later: only you can, from the setup page.
 

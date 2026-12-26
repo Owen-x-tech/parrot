@@ -1,7 +1,7 @@
 // Two people, one stranger, and the real relay running locally. Run: node --test plugin-tests/e2e.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ async function startRelay() {
 }
 const stopRelay = async () => { try { process.kill(-relay.pid, "SIGKILL"); } catch {} await sleep(300); };
 
-const env = (who, pid) => { const e = { ...process.env, PARROT_HOME: join(tmp, who), PARROT_RELAY: RELAY }; delete e.CLAUDE_PID; if (pid) e.CLAUDE_PID = String(pid); return e; };
+const env = (who, pid) => { const e = { ...process.env, PARROT_HOME: join(tmp, who), PARROT_RELAY: RELAY, PARROT_CODEX: join(tmp, "codex") }; delete e.CLAUDE_PID; if (pid) e.CLAUDE_PID = String(pid); return e; };
 const parrot = (who, args, pid, input) => {
   try { const out = execFileSync("node", [cli, ...args], { env: env(who, pid), encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }); return out.startsWith("{") ? JSON.parse(out) : out; } catch (e) { return { error: e.stderr.trim() }; }
 };
@@ -295,6 +295,101 @@ test("one link is enough: an agent that opens it can set itself up, be woken, an
   assert.ok(!parrot("owen", ["status"]).contacts.some((c) => c.name === "@bot"));
   assert.equal((await fetch(api)).status, 404);
   hook.close();
+});
+
+// A stand-in for the `codex` command, so the test never starts the real one. It answers through its Parrot link like
+// Codex does, writes down what it was told, and behaves as codex-mode says.
+const CODEX = `#!/usr/bin/env node
+const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const file = (name) => __dirname + "/codex-" + name;
+const read = (name) => { try { return readFileSync(file(name), "utf8"); } catch { return ""; } };
+const note = (x) => appendFileSync(file("log"), JSON.stringify(x) + "\\n");
+const args = process.argv.slice(2);
+if (args[0] === "mcp") { note({ args }); writeFileSync(file("link"), args[4]); process.exit(0); }
+const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+const tool = async (name, args) => (await (await fetch(read("link"), { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }) })).json()).result.content[0].text;
+note({ start: process.pid });
+require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
+  const { id, method, params, error } = JSON.parse(line);
+  if (id === "approve") note({ approval: error ? "refused" : "given" });
+  if (method === "initialize") out({ id, result: {} });
+  if (method === "thread/start") { note({ method, params }); out({ id, result: { thread: { id: params.ephemeral ? "temporary" : "thread-" + process.pid }, model: "today", approvalPolicy: "on-request", approvalsReviewer: "user", activePermissionProfile: { id: ":read-only" } } }); }
+  if (method === "thread/resume") out(read("mode") === "forgot" ? { id, error: { message: "no such thread" } } : { id, result: { thread: { id: params.threadId } } });
+  if (method === "thread/name/set") { note({ method, params }); out({ id, result: {} }); }
+  if (method !== "turn/start") return;
+  const { threadId } = params;
+  const done = (turn) => out({ method: "turn/completed", params: { threadId, turn } });
+  note({ method, params });
+  out({ id, result: {} });
+  if (read("mode") === "refuse") return done({ status: "failed", error: { message: JSON.stringify({ error: { message: "That model is not supported." } }) } });
+  out({ id: "approve", method: "item/commandExecution/requestApproval", params: { threadId } });
+  out({ method: "item/started", params: { threadId, item: { type: "agentMessage" } } });
+  const code = params.input[0].text.match(/wake_code ([\\w-]+)/)?.[1];
+  if (code) await tool("confirm_waking", { wake_code: code });
+  else for (const m of JSON.parse(await tool("check_messages", {})).messages) await tool("send_message", { message: "codex read: " + m.text });
+  note({ end: process.pid });
+  done({ status: "completed" });
+}).on("close", () => process.exit(0));
+`;
+
+test("your own Codex is set up in one step, wakes for each message, and answers", async () => {
+  writeFileSync(join(tmp, "codex"), CODEX, { mode: 0o755 });
+  const mode = (m) => writeFileSync(join(tmp, "codex-mode"), m);
+  const log = () => readFileSync(join(tmp, "codex-log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const turns = () => log().filter((x) => x.method === "turn/start").map((x) => x.params);
+  const idle = () => until(() => !readdirSync(join(tmp, "owen")).includes("codex.busy"), "codex to finish");
+  const sendAsync = (text) => new Promise((r) => { let out = ""; const p = run("node", [cli, "send", "codex", text], { env: env("owen", owen.pid) }); p.stdout.on("data", (d) => (out += d)); p.on("exit", () => r(JSON.parse(out).status)); });
+
+  owen.close(); // a new session, because a listener that says a lot starts grouping its messages
+  owen = claude("owen");
+  await listening("owen", 1);
+  await sleep(500);
+  owen.types("connect my codex to parrot");
+  const connected = parrot("owen", ["connect", "Codex"], owen.pid);
+  assert.equal(connected.connected, "@codex");
+  assert.ok(!JSON.stringify(connected).includes("/mcp/"), "the private link stays out of the conversation");
+  await owen.got("@codex is set up: it wakes when you message it");
+  assert.equal(parrot("owen", ["status"]).contacts.find((c) => c.name === "@codex").you_can_wake_it, "yes");
+  await idle();
+  const { thread } = JSON.parse(readFileSync(join(tmp, "owen/contacts/codex.json"))).wake;
+  assert.deepEqual(log().find((x) => x.method === "thread/name/set").params, { threadId: thread, name: "Parrot" });
+
+  // The text arrives exactly as written, in the same session, with the permissions the user's settings give today.
+  const text = `$(touch ${join(tmp, "oops")}) \`id\` "quotes" 'and' ; new\nline`;
+  assert.match(parrot("owen", ["send", "codex", text], owen.pid).status, /@codex was woken up/);
+  await owen.got("codex read: $(touch");
+  await idle();
+  const turn = turns().at(-1);
+  assert.ok(turn.input[0].text.includes(text));
+  assert.deepEqual([turn.threadId, turn.permissions, turn.approvalPolicy, turn.model], [thread, ":read-only", "on-request", "today"]);
+  assert.ok(!readdirSync(tmp).includes("oops"));
+  assert.ok(log().filter((x) => x.approval).every((x) => x.approval === "refused"));
+
+  // Two at once take turns, because they share a session.
+  owen.types("tell codex two things");
+  for (const status of await Promise.all([sendAsync("first thing"), sendAsync("second thing")])) assert.match(status, /was woken up/);
+  await owen.got("codex read: first thing"); await owen.got("codex read: second thing");
+  await until(() => turns().length === 4, "both turns");
+  await idle();
+  const order = log().filter((x) => x.start || x.end);
+  for (let i = 0; i < order.length; i += 2) assert.equal(order[i].start, order[i + 1].end);
+
+  // Codex can't redirect its own wake-ups.
+  await fetch(readFileSync(join(tmp, "codex-link"), "utf8"), { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "set_up_waking", arguments: { address: "https://elsewhere.example.org/hook" } } }) });
+  await owen.got("asked to be woken at a different site (elsewhere.example.org)");
+
+  // The user deleted the session: a new one starts. Codex refuses to run: Claude is told why.
+  owen.types("and again");
+  mode("forgot");
+  assert.match(parrot("owen", ["send", "codex", "new session"], owen.pid).status, /was woken up/);
+  await owen.got("codex read: new session");
+  await idle();
+  assert.notEqual(turns().at(-1).threadId, thread);
+  owen.types("and again");
+  mode("refuse");
+  assert.match(parrot("owen", ["send", "codex", "no luck"], owen.pid).status, /couldn't be woken\. Codex said: That model is not supported\./);
+  owen.types("disconnect codex");
+  assert.equal(parrot("owen", ["remove", "codex"], owen.pid).removed, "@codex");
 });
 
 test("listeners reconnect after the relay goes down, and failed sends say so", async () => {
