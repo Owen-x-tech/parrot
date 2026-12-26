@@ -231,7 +231,7 @@ export async function handleAgent(request, agent, secret, plain, action) {
   const reply = (body) => Response.json({ jsonrpc: "2.0", id: m.id, ...body });
   if (m.method === "initialize") {
     const asked = m.params?.protocolVersion;
-    return reply({ result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", title: "Parrot", version: "4.5.0" }, instructions: `Parrot connects you to ${owner}'s Claude. Use send_message when ${owner} asks you to tell or ask Claude something, and check_messages to see its answers. When ${owner} asks you to set up Parrot, use set_up_waking.` } });
+    return reply({ result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", title: "Parrot", version: "4.6.0" }, instructions: `Parrot connects you to ${owner}'s Claude. Use send_message when ${owner} asks you to tell or ask Claude something, and check_messages to see its answers. When ${owner} asks you to set up Parrot, use set_up_waking.` } });
   }
   if (m.method === "ping") return reply({ result: {} });
   if (m.method === "tools/list") return reply({ result: { tools: TOOLS(owner) } });

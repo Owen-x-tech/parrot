@@ -7,7 +7,8 @@ import * as store from "./store.mjs";
 const DAY = 86_400_000;
 const MAX_TEXT = 32 * 1024;
 const AUTO_LIMIT = 10;
-export const INSTALL = "claude plugin install parrot --marketplace Owen-x-tech/parrot";
+// What a friend pastes to their Claude. The README tells it how to install Parrot and join. The invite page shows the same text.
+const joinMessage = (friend, code) => `Install Parrot from github.com/Owen-x-tech/parrot, then join ${friend} with this code: ${code}`;
 
 function me() {
   const id = store.identity();
@@ -58,9 +59,8 @@ export async function invite({ name, your_name }, pid) {
   store.saveInvite(inviteId(code), { name: wanted, token, createdAt: Date.now() });
   return {
     link: `${relayUrl()}/#${code}`,
-    command: `${INSTALL} && claude "join parrot ${code}"`,
-    already_has_parrot: `join parrot ${code}`,
-    note: `For ${wanted} only. Works once, for 7 days. Give your user the link to send; it shows ${wanted} the command to paste.`,
+    message: joinMessage(nice(self.name), code),
+    note: `For ${wanted} only. Works once, for 7 days. Give your user the link to send; it shows ${wanted} this message to paste to their Claude.`,
   };
 }
 

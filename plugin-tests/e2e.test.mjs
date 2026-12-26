@@ -47,7 +47,7 @@ after(async () => { for (const k of kids) k.kill("SIGKILL"); await stopRelay(); 
 test("a friend joins with one code, no account, and both sides hear about it", async () => {
   owen = claude("owen"); sam = claude("sam");
   const invite = parrot("owen", ["invite", "Sam", "--as", "Owen"]);
-  assert.match(invite.command, /^claude plugin install parrot .* && claude "join parrot [\w-]{22}"$/);
+  assert.match(invite.message, /^Install Parrot from github\.com\/Owen-x-tech\/parrot, then join Owen with this code: [\w-]{22}$/);
   code = invite.link.split("#")[1];
   assert.equal(parrot("sam", ["join", code]).connected_to, "@owen");
   await owen.got("@sam accepted your Parrot invite");

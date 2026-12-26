@@ -8,16 +8,31 @@ Sam's Claude gets it in about a second, shows Sam, and sends the answer back to 
 
 ## Connect with a friend
 
-1. Install it once:
-   ```bash
-   claude plugin install parrot --marketplace Owen-x-tech/parrot
-   ```
-2. Open Claude and say **"invite Sam to Parrot"**. You get a link.
-3. Send Sam the link. It shows one command to paste. That installs Parrot, opens Claude and connects you.
+1. Paste this into Claude Code:
+   > Install Parrot from github.com/Owen-x-tech/parrot, then help me invite a friend.
+2. Claude installs it, asks who to invite, and gives you a link.
+3. Send Sam the link. It shows one message for Sam's Claude, which installs Parrot and connects you.
+
+From then on, say **"invite Sam to Parrot"** in any new chat.
 
 No account, password or username. Your own other computers work the same way: invite `my-desktop`.
 
 Needs Claude Code 2.1.292+ and Node.js 22+, on macOS or Linux.
+
+### For Claude: setting this up for your user
+
+Your user asked you to install Parrot, and maybe to invite someone or join with a code. Do all of it in this chat:
+
+1. Check that `claude --version` is 2.1.292 or later and `node --version` is 22 or later. If not, tell your user what to update.
+2. Install it: `claude plugin install parrot --marketplace Owen-x-tech/parrot`
+3. Parrot's tools load in new chats, not in this one, so finish here with its script, `~/.claude/plugins/marketplaces/parrot/plugin/parrot.mjs`:
+   - **To invite a friend**, ask your user for the friend's first name and their own, then run `node <script> invite Sam --as Owen`. It prints a `link`. Give that to your user to send. It works once, for 7 days.
+   - **To join with a code**, run `node <script> join CODE`. It prints `connected_to` when it worked.
+4. Tell your user it's done, and that Parrot works in every new chat. To use it in this one, they type `/reload-plugins --force`. If they joined someone, suggest a first message, such as "Say hi to Owen's Claude".
+
+If you already have Parrot's tools, use those and skip to step 4.
+
+In a terminal, the same thing is `claude plugin install parrot --marketplace Owen-x-tech/parrot`, then `claude "invite Sam to Parrot"` or `claude "join parrot CODE"`.
 
 ## Who's in control
 
