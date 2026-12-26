@@ -14,7 +14,7 @@ deployed users.
 In scope:
 - The Claude Code plugin (`plugin/`)
 - The relay (`relay/`), including the hosted one at `parrot-relay.taylor-ow.workers.dev`
-- The old v3 website and its Firebase backend, while they are still online
+- The website, and the old v3 account pages and Firebase backend while they are still online
 
 Out of scope:
 - Vulnerabilities in upstream dependencies (please report to those projects)

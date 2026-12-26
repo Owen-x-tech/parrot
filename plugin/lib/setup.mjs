@@ -40,7 +40,7 @@ export async function startSetup(wanted, onDone, copied = false) {
     const path = req.url.slice(base.length);
     try {
       if (req.method === "GET" && path === "") {
-        const data = { name, link: store.link(name), how: howToConnect(name), hidesKey: hidesKey(name), paste: pasteText(store.link(name)), copied, image: `${relayUrl()}/parrot.png` };
+        const data = { name, link: store.link(name), how: howToConnect(name), hidesKey: hidesKey(name), paste: pasteText(store.link(name)), copied, art: relayUrl() };
         return send(200, PAGE.replace('"DATA"', () => JSON.stringify(data).replace(/</g, "\\u003c")), "text/html; charset=utf-8");
       }
       if (req.method === "GET" && path === "/state") {
