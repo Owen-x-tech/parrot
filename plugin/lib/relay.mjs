@@ -29,9 +29,13 @@ async function request(method, path, options, timeout) {
   throw lastError;
 }
 
+// Tells the relay which messages this version understands: 48 is 4.8, which added files and groups. The relay keeps
+// newer messages away from sessions that were opened before an update.
+export const LEVEL = 48;
+
 // One authenticated connection to our own mailbox.
 export function connect(me, { onMessage, onReady, onClose }) {
-  const ws = new WebSocket(`${relayUrl().replace(/^http/, "ws")}/v1/box/${me.address}`);
+  const ws = new WebSocket(`${relayUrl().replace(/^http/, "ws")}/v1/box/${me.address}?v=${LEVEL}`);
   let lastSeen = Date.now();
   let closed = false;
   const finish = () => { if (closed) return; closed = true; clearInterval(timer); try { ws.close(); } catch {} onClose?.(); };

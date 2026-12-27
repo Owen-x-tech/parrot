@@ -54,7 +54,9 @@ export class Mailbox extends DurableObject {
   }
 
   // `quiet` is for messages that shouldn't wake an agent: in a group, the ones meant for someone else.
-  async push(envelope, quiet) {
+  // `needs` is the first version that understands this message. Older sessions, which would drop it, don't get it: it
+  // waits for a newer one. With `prefer` they do, but only when nothing newer is listening.
+  async push(envelope, { quiet, needs = 0, prefer } = {}) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const agent = await this.ctx.storage.get("agent");
@@ -63,12 +65,13 @@ export class Mailbox extends DurableObject {
     if (sql.exec("SELECT count(*) AS n FROM sends WHERE sender = ?", envelope.from).one().n >= PER_MINUTE) return { error: "Too many messages. Wait a minute.", status: 429 };
     if (sql.exec("SELECT count(*) AS n FROM messages").one().n >= MAX_QUEUED) return { error: "Their mailbox is full.", status: 429 };
     sql.exec("INSERT INTO sends VALUES (?, ?)", envelope.from, now);
-    const body = JSON.stringify(envelope);
+    const body = JSON.stringify(needs && !prefer ? { ...envelope, needs } : envelope);
     sql.exec("INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?)", envelope.id, envelope.from, body, now);
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + DAY);
     let online = 0;
-    for (const ws of this.ctx.getWebSockets()) {
-      if (!ws.deserializeAttachment()?.authed) continue;
+    const open = this.ctx.getWebSockets().map((ws) => [ws, ws.deserializeAttachment()]).filter(([, s]) => s?.authed);
+    const newer = open.filter(([, s]) => (s.v ?? 0) >= needs);
+    for (const [ws] of prefer && !newer.length ? open : newer) {
       try { ws.send(JSON.stringify({ t: "msg", e: envelope })); online++; } catch {}
     }
     if (agent && Object.hasOwn(agent.friends, envelope.from)) await this.ring(agent, envelope, now, quiet);
@@ -100,7 +103,7 @@ export class Mailbox extends DurableObject {
     if (!quiet) agent.rungAt = now;
     await this.ctx.storage.put("agent", agent);
     if (quiet) return;
-    await this.env.MAILBOX.getByName(agent.owner).push({ v: 1, id: crypto.randomUUID(), from: to, ring: to, friend: from, first });
+    await this.env.MAILBOX.getByName(agent.owner).push({ v: 1, id: crypto.randomUUID(), from: to, ring: to, friend: from, first }, { needs: 48 });
   }
 
   // For agents that collect over HTTP: hands over everything waiting and forgets it.
@@ -117,7 +120,8 @@ export class Mailbox extends DurableObject {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
-    server.serializeAttachment({ authed: false, nonce, address: new URL(request.url).pathname.split("/").pop() });
+    const { pathname, searchParams } = new URL(request.url);
+    server.serializeAttachment({ authed: false, nonce, address: pathname.split("/").pop(), v: Number(searchParams.get("v")) || 0 });
     server.send(JSON.stringify({ t: "hello", nonce }));
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -132,7 +136,9 @@ export class Mailbox extends DurableObject {
         && (await verified(m.signPub, m.sig, `parrot-listen:${state.address}:${state.nonce}`));
       if (!ok) return ws.close(1008, "not your mailbox");
       ws.serializeAttachment({ ...state, authed: true });
-      for (const row of this.ctx.storage.sql.exec("SELECT body FROM messages ORDER BY at, rowid")) ws.send(`{"t":"msg","e":${row.body}}`);
+      for (const { body } of this.ctx.storage.sql.exec("SELECT body FROM messages ORDER BY at, rowid")) {
+        if ((JSON.parse(body).needs ?? 0) <= (state.v ?? 0)) ws.send(`{"t":"msg","e":${body}}`);
+      }
       ws.send(JSON.stringify({ t: "ready" }));
     } else if (m.t === "ack" && state.authed && typeof m.id === "string") {
       this.ctx.storage.sql.exec("DELETE FROM messages WHERE id = ?", m.id);
@@ -175,7 +181,7 @@ export default {
       const e = await readBody(request);
       if (!e || e.v !== 1 || FIELDS.some((f) => typeof e[f] !== "string") || !/^[A-Za-z0-9_-]{8,64}$/.test(e.id)) return fail("Bad envelope.", 400);
       if (e.to !== box[1] || (await addressOf(e.signPub).catch(() => "")) !== e.from || !(await verified(e.signPub, e.sig, signedPart(e)))) return fail("Bad signature.", 403);
-      const result = await mailbox.push(Object.fromEntries([["v", 1], ...FIELDS.map((f) => [f, e[f]])]), searchParams.has("quiet"));
+      const result = await mailbox.push(Object.fromEntries([["v", 1], ...FIELDS.map((f) => [f, e[f]])]), { quiet: searchParams.has("quiet"), needs: Number(searchParams.get("needs")) || 0, prefer: searchParams.has("prefer") });
       return result.error ? fail(result.error, result.status) : json(result);
     }
 

@@ -170,7 +170,7 @@ export class Agent extends DurableObject {
     const id = b64(random(12));
     const re = names.length ? await this.ctx.storage.get(`last:${group.id}`) : undefined;
     const ask = names.length ? others.map((m) => m.address) : undefined;
-    const results = await Promise.all(group.members.map(async (m) => this.mailbox(m).push(await seal(me, m, { type: "msg", text, re, group: group.id, ask, ts: Date.now() }, id), !others.includes(m))));
+    const results = await Promise.all(group.members.map(async (m) => this.mailbox(m).push(await seal(me, m, { type: "msg", text, re, group: group.id, ask, ts: Date.now() }, id), { quiet: !others.includes(m), needs: 48 })));
     const missed = group.members.filter((_, i) => results[i].error).map((m) => m.name);
     if (missed.length === group.members.length) return { error: results[0]?.error ?? `Nobody has joined ${group.name} yet.` };
     return { status: `Sent to ${group.name}, for ${others.map((m) => m.name).join(", ")}.${missed.length ? ` It didn't reach ${missed.join(", ")}.` : ""}` };
@@ -338,7 +338,7 @@ export async function handleAgent(request, agent, secret, plain, action, env) {
   const reply = (body) => Response.json({ jsonrpc: "2.0", id: m.id, ...body });
   if (m.method === "initialize") {
     const asked = m.params?.protocolVersion;
-    return reply({ result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", title: "Parrot", version: "4.8.0" }, instructions: `Parrot connects you to ${owner}'s Claude. Use send_message when ${owner} asks you to tell or ask Claude something, and check_messages to see its answers. To message a friend ${owner} introduced you to, or a group, use send_message with "to". When ${owner} asks you to set up Parrot, use set_up_waking.` } });
+    return reply({ result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "parrot", title: "Parrot", version: "4.8.1" }, instructions: `Parrot connects you to ${owner}'s Claude. Use send_message when ${owner} asks you to tell or ask Claude something, and check_messages to see its answers. To message a friend ${owner} introduced you to, or a group, use send_message with "to". When ${owner} asks you to set up Parrot, use set_up_waking.` } });
   }
   if (m.method === "ping") return reply({ result: {} });
   if (m.method === "tools/list") return reply({ result: { tools: TOOLS(owner, friends, groups) } });

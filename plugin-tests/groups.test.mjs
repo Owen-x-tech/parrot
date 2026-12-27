@@ -5,7 +5,7 @@ import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createIdentity, seal } from "../plugin/lib/crypto.mjs";
+import { createIdentity, seal, signText } from "../plugin/lib/crypto.mjs";
 import { sleep, until, world } from "./world.mjs";
 
 const { tmp, RELAY, startRelay, parrot, claude, listening, webhook, cleanUp } = world(8796);
@@ -205,6 +205,41 @@ test("a file in a group reaches everyone, and an agent can open it", async () =>
   says("owen", ["send", "grok", "for you", "--file", join(tmp, "out/big.bin")]);
   const link = (await grok.collect()).find((m) => m.files).files[0].download;
   assert.ok(Buffer.from(await (await fetch(link)).arrayBuffer()).equals(big));
+});
+
+test("a session from before an update doesn't swallow files and group messages", async () => {
+  await fresh();
+  const alex = identity("alex");
+  const seen = [];
+  const listen = () => new Promise((ready) => {
+    const ws = new WebSocket(`${RELAY.replace("http", "ws")}/v1/box/${alex.address}`); // no version, like 4.7
+    ws.onmessage = ({ data }) => {
+      const m = JSON.parse(data);
+      if (m.t === "hello") ws.send(JSON.stringify({ t: "auth", signPub: alex.signPub, sig: signText(alex, `parrot-listen:${alex.address}:${m.nonce}`) }));
+      if (m.t === "ready") ready(ws);
+      if (m.t === "msg") { seen.push(m.e.id); ws.send(JSON.stringify({ t: "ack", id: m.e.id })); }
+    };
+  });
+  let old = await listen();
+  const file = ["--file", join(tmp, "out/deck.txt")];
+  const ids = { group: says("owen", ["send", "founders", "for new ones"]).id, file: says("owen", ["send", "alex", "a file for new ones", ...file]).id, plain: says("owen", ["send", "alex", "for any"]).id };
+  await people.alex.got("for new ones"); await people.alex.got("a file for new ones"); await people.alex.got("for any");
+  assert.deepEqual(seen, [ids.plain]);
+
+  // Only the old one is open: the group message waits, and the file arrives as a text that says to update.
+  people.alex.close();
+  await until(() => parrot("alex", ["status"]).listening_sessions === 0, "alex to be away");
+  await sleep(500);
+  const later = says("owen", ["send", "founders", "waits for the update"]);
+  assert.match(later.status["@alex"], /Waiting/);
+  const told = says("owen", ["send", "alex", "old ones hear this", ...file]).id;
+  await until(() => seen.includes(told), "the old session to get the file's text");
+  old.close();
+  old = await listen(); // and it isn't handed over when an old session connects, either
+  assert.ok(!seen.includes(later.id));
+  old.close();
+  people.alex = claude("alex");
+  await people.alex.got("waits for the update");
 });
 
 test("only the right people can change a group, and strangers can't write to it", async () => {

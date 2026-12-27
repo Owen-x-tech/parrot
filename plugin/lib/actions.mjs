@@ -3,7 +3,7 @@ import { codexCommand, wakeCodex } from "./codex.mjs";
 import { addressOf, createIdentity, inviteId, newId, newInviteCode, open, openInvite, seal, sealInvite } from "./crypto.mjs";
 import * as files from "./files.mjs";
 import { dropMember, groupEvent, groupsWith, joinGroup, member, nameOf, reachable } from "./groups.mjs";
-import { call, connect, relayUrl } from "./relay.mjs";
+import { call, connect, LEVEL, relayUrl } from "./relay.mjs";
 import * as store from "./store.mjs";
 
 const DAY = 86_400_000;
@@ -31,8 +31,12 @@ export function need(name) {
   throw new Error(`No Parrot contact called "${name}". ${names ? `Contacts: ${names}.` : "There are no contacts yet: invite someone first."}`);
 }
 
-// Puts one encrypted envelope in someone's mailbox. A quiet one doesn't wake an agent.
-export const post = (self, contact, body, { id, quiet } = {}) => call("POST", `/v1/box/${contact.address}${quiet ? "?quiet" : ""}`, seal(self, contact, { ...body, ts: Date.now() }, id));
+// Puts one encrypted envelope in someone's mailbox. A quiet one doesn't wake an agent. Group messages wait for a session
+// that understands them. A file goes to an older one if there's nothing else, because its text says to update.
+export function post(self, contact, body, { id, quiet } = {}) {
+  const options = [quiet && "quiet", (body.group || body.files) && `needs=${LEVEL}`, body.files && !body.group && "prefer"].filter(Boolean).join("&");
+  return call("POST", `/v1/box/${contact.address}${options && `?${options}`}`, seal(self, contact, { ...body, ts: Date.now() }, id));
+}
 
 // A message from someone else must never be what makes this agent act. Once one arrives, anything outward needs the
 // user to have typed since, unless they turned on automatic replies for that one contact.

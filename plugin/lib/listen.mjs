@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { handle } from "./actions.mjs";
 import { open } from "./crypto.mjs";
 import { size } from "./files.mjs";
-import { connect } from "./relay.mjs";
+import { connect, LEVEL } from "./relay.mjs";
 import * as store from "./store.mjs";
 
 const PREVIEW = 260;
@@ -52,8 +52,9 @@ function announcer() {
 const RETURN_TIME = 5 * 60_000;
 
 // How long this session should leave a message for a better one. 0 means take it now.
-export function delayFor(pid, re) {
-  const sessions = store.liveSessions();
+// Sessions opened before an update never get files and group messages, so those don't wait for them.
+export function delayFor(pid, { re, group, files } = {}) {
+  const sessions = store.liveSessions().filter((s) => !(group || files) || s.level >= LEVEL);
   const asked = re && store.messages().find((m) => m.dir === "out" && m.id === re)?.pid;
   sessions.sort((a, b) => (b.pid === asked) - (a.pid === asked));
   const place = sessions.findIndex((s) => s.pid === pid);
@@ -67,7 +68,7 @@ export function delayFor(pid, re) {
 // Hands each message meant for this session to `take`, for as long as Claude is running.
 async function follow(pid, take) {
   store.pruneClaims(60 * 86_400_000);
-  store.saveSession(pid, { startedAt: store.session(pid).startedAt || Date.now(), listener: process.pid, wokeAt: 0 });
+  store.saveSession(pid, { startedAt: store.session(pid).startedAt || Date.now(), listener: process.pid, wokeAt: 0, level: LEVEL });
   setInterval(() => { if (!store.alive(pid)) { store.endSession(pid); process.exit(0); } }, 5000);
 
   // Not set up yet: keep watching, so joining works without restarting Claude.
@@ -80,9 +81,9 @@ async function follow(pid, take) {
       onClose: resolve,
       onMessage: async (e, ack) => {
         if (store.claimed(e.id)) return ack();
-        let re;
-        try { if (!e.ring) re = open(self, e).re; } catch { return ack(); }
-        await wait(delayFor(pid, re));
+        let body;
+        try { if (!e.ring) body = open(self, e); } catch { return ack(); }
+        await wait(delayFor(pid, body));
         if (!store.claim(e.id)) return;
         const handled = handle(self, e, pid);
         ack();
