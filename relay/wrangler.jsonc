@@ -8,11 +8,14 @@
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },
       { "name": "INVITE", "class_name": "Invite" },
-      { "name": "AGENT", "class_name": "Agent" }
+      { "name": "AGENT", "class_name": "Agent" },
+      { "name": "FILE", "class_name": "SharedFile" },
+      { "name": "QUOTA", "class_name": "Quota" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Mailbox", "Invite"] },
-    { "tag": "v2", "new_sqlite_classes": ["Agent"] }
+    { "tag": "v2", "new_sqlite_classes": ["Agent"] },
+    { "tag": "v3", "new_sqlite_classes": ["SharedFile", "Quota"] }
   ]
 }

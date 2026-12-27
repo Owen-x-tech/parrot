@@ -5,21 +5,24 @@ const DEFAULT_RELAY = "https://parrot-relay.taylor-ow.workers.dev";
 export const relayUrl = () => (process.env.PARROT_RELAY || store.identity()?.relay || DEFAULT_RELAY).replace(/\/$/, "");
 
 // `secret` is an agent link's secret, which the relay asks for before it says anything about that link or removes it.
-export async function call(method, path, body, secret) {
+export const call = async (method, path, body, secret) => (await request(method, path, {
+  headers: { ...(body && { "content-type": "application/json" }), ...(secret && { authorization: `Bearer ${secret}` }) },
+  ...(body && { body: JSON.stringify(body) }),
+}, 8000)).json().catch(() => ({}));
+// One part of a file, as bytes.
+export const transfer = async (method, path, body) => Buffer.from(await (await request(method, path, { body }, 60_000)).arrayBuffer());
+
+async function request(method, path, options, timeout) {
   let lastError;
   // Retrying is safe: the relay ignores a second copy of the same message id.
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 500 * attempt));
     let res;
     try {
-      res = await fetch(relayUrl() + path, {
-        method, signal: AbortSignal.timeout(8000),
-        headers: { ...(body && { "content-type": "application/json" }), ...(secret && { authorization: `Bearer ${secret}` }) },
-        ...(body && { body: JSON.stringify(body) }),
-      });
+      res = await fetch(relayUrl() + path, { method, signal: AbortSignal.timeout(timeout), ...options });
     } catch (e) { lastError = new Error("Can't reach the Parrot relay. Check the internet connection. Nothing was sent."); continue; }
+    if (res.ok) return res;
     const data = await res.json().catch(() => ({}));
-    if (res.ok) return data;
     lastError = new Error(data.error || `The Parrot relay returned an error (${res.status}).`);
     if (res.status < 500) break;
   }

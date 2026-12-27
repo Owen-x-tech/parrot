@@ -67,6 +67,20 @@ export function open(me, e) {
   return inner;
 }
 
+// Files go in parts. Each part is tied to its file and place, so parts can't be swapped, reordered or left out.
+export const newFileKey = () => b64(randomBytes(32));
+const partName = (id, n, parts) => `parrot-file:${id}:${n}:${parts}`;
+export function sealPart(key, id, n, parts, bytes) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", unb64(key), iv).setAAD(Buffer.from(partName(id, n, parts)));
+  return Buffer.concat([iv, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+}
+export function openPart(key, id, n, parts, sealed) {
+  const decipher = createDecipheriv("aes-256-gcm", unb64(key), sealed.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(partName(id, n, parts)));
+  decipher.setAuthTag(sealed.subarray(-16));
+  return Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()]);
+}
+
 // An invite code is a 16-byte secret. The relay stores the invite under a hash of it, encrypted with a key derived
 // from it, so the relay can neither read an invite nor swap in different keys.
 export const newInviteCode = () => b64(randomBytes(16));

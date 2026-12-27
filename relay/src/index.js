@@ -2,10 +2,13 @@
 // It never sees message text; everything in `ct` is encrypted for the recipient.
 import { DurableObject } from "cloudflare:workers";
 import { handleAgent } from "./agent.js";
+import { handleFile } from "./files.js";
 
 export { Agent } from "./agent.js";
+export { Quota, SharedFile } from "./files.js";
 
 const MAX_BODY = 64 * 1024;
+const MAX_INVITE = 12 * 1024;
 const MAX_QUEUED = 500;
 const MAX_SOCKETS = 64;
 const PER_MINUTE = 60;
@@ -50,7 +53,8 @@ export class Mailbox extends DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  async push(envelope) {
+  // `quiet` is for messages that shouldn't wake an agent: in a group, the ones meant for someone else.
+  async push(envelope, quiet) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const agent = await this.ctx.storage.get("agent");
@@ -67,7 +71,7 @@ export class Mailbox extends DurableObject {
       if (!ws.deserializeAttachment()?.authed) continue;
       try { ws.send(JSON.stringify({ t: "msg", e: envelope })); online++; } catch {}
     }
-    if (agent && Object.hasOwn(agent.friends, envelope.from)) await this.ring(agent, envelope, now);
+    if (agent && Object.hasOwn(agent.friends, envelope.from)) await this.ring(agent, envelope, now, quiet);
     return { online };
   }
 
@@ -89,12 +93,13 @@ export class Mailbox extends DurableObject {
 
   // A friend wrote to this agent. Only its owner's computer can wake it, so tell that computer, without the message.
   // Once is enough until the agent has collected its messages.
-  async ring(agent, { from, to }, now) {
+  async ring(agent, { from, to }, now, quiet) {
     const first = !agent.friends[from];
-    if (!first && now - agent.rungAt < RING_AGAIN) return;
+    if (!first && (quiet || now - agent.rungAt < RING_AGAIN)) return;
     agent.friends[from] ||= now;
-    agent.rungAt = now;
+    if (!quiet) agent.rungAt = now;
     await this.ctx.storage.put("agent", agent);
+    if (quiet) return;
     await this.env.MAILBOX.getByName(agent.owner).push({ v: 1, id: crypto.randomUUID(), from: to, ring: to, friend: from, first });
   }
 
@@ -159,7 +164,7 @@ const agentId = async (secret) => hex(await crypto.subtle.digest("SHA-256", byte
 
 export default {
   async fetch(request, env) {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (pathname === "/v1/health") return json({ ok: true, version: 4 });
 
     const box = pathname.match(/^\/v1\/box\/([0-9a-f]{40})$/);
@@ -170,29 +175,32 @@ export default {
       const e = await readBody(request);
       if (!e || e.v !== 1 || FIELDS.some((f) => typeof e[f] !== "string") || !/^[A-Za-z0-9_-]{8,64}$/.test(e.id)) return fail("Bad envelope.", 400);
       if (e.to !== box[1] || (await addressOf(e.signPub).catch(() => "")) !== e.from || !(await verified(e.signPub, e.sig, signedPart(e)))) return fail("Bad signature.", 403);
-      const result = await mailbox.push(Object.fromEntries([["v", 1], ...FIELDS.map((f) => [f, e[f]])]));
+      const result = await mailbox.push(Object.fromEntries([["v", 1], ...FIELDS.map((f) => [f, e[f]])]), searchParams.has("quiet"));
       return result.error ? fail(result.error, result.status) : json(result);
     }
 
+    const file = pathname.match(/^\/v1\/file\/([A-Za-z0-9_-]{22})(?:\/(saved\/)?(\d{1,2}))?$/);
+    if (file) return handleFile(request, env, ...file.slice(1));
+
     // The agent's own link. /mcp/<secret> explains itself when opened and speaks MCP; /a/<secret> is plain HTTPS.
-    const link = pathname.match(/^\/(mcp|a)\/([A-Za-z0-9_-]{22})(?:\/(wake|awake))?$/);
+    const link = pathname.match(/^\/(mcp|a)\/([A-Za-z0-9_-]{22})(?:\/(wake|awake|files\/.+))?$/);
     if (link) {
-      return handleAgent(request, env.AGENT.getByName(await agentId(link[2])), link[2], link[1] === "a", link[3]);
+      return handleAgent(request, env.AGENT.getByName(await agentId(link[2])), link[2], link[1] === "a", link[3], env);
     }
 
-    const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})(?:\/friends\/([0-9a-f]{40}))?$/);
+    const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})(?:\/(friends|groups)\/([A-Za-z0-9_-]{16,40}))?$/);
     if (agent) {
       const stub = env.AGENT.getByName(agent[1]);
-      const friend = agent[2];
+      const [, , list, entry] = agent;
       // Knowing the id isn't enough to look at, change or switch off a link: only the owner and the agent have its secret.
       const secret = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{22})$/)?.[1];
-      if (friend || request.method === "DELETE" || request.method === "GET") {
+      if (list || request.method === "DELETE" || request.method === "GET") {
         if (!secret || (await agentId(secret)) !== agent[1]) return fail("This needs the agent's private link. Update Parrot, then try again.", 403);
       }
-      if (friend) {
+      if (list) {
         const blob = request.method === "PUT" ? await readBody(request) : null;
         if (request.method !== "DELETE" && (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096)) return fail("Bad request.", 400);
-        const result = blob ? await stub.befriend(secret, friend, { iv: blob.iv, ct: blob.ct }) : await stub.unfriend(secret, friend);
+        const result = blob ? await stub.add(secret, list, entry, { iv: blob.iv, ct: blob.ct }) : await stub.drop(secret, list, entry);
         return result.error ? fail(result.error, result.status) : json({ ok: true });
       }
       if (request.method === "DELETE") { await stub.clear(secret); return json({ ok: true }); }
@@ -207,7 +215,7 @@ export default {
       const stub = env.INVITE.getByName(invite[1]);
       if (request.method === "PUT") {
         const blob = await readBody(request);
-        if (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096) return fail("Bad invite.", 400);
+        if (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > MAX_INVITE) return fail("Bad invite.", 400);
         return (await stub.create({ iv: blob.iv, ct: blob.ct })) ? json({ ok: true }) : fail("Invite already exists.", 409);
       }
       if (request.method === "GET") {

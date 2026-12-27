@@ -4,11 +4,16 @@ if (Number(process.versions.node.split(".")[0]) < 22) {
   process.exit(1);
 }
 const actions = await import("./lib/actions.mjs");
+const groups = await import("./lib/groups.mjs");
 const [command, ...rest] = process.argv.slice(2);
 const pid = Number(process.env.CLAUDE_PID) || undefined;
 
 const asAt = rest.indexOf("--as");
 const your_name = asAt >= 0 ? rest.splice(asAt, 2)[1] : undefined;
+// Options that can be given more than once.
+const options = (flag) => { const all = []; for (let i; (i = rest.indexOf(flag)) >= 0;) all.push(rest.splice(i, 2)[1]); return all; };
+const paths = options("--file");
+const people = options("--for");
 const [first, ...words] = rest;
 
 const HELP = `Parrot: message a friend's agent from yours.
@@ -19,8 +24,14 @@ const HELP = `Parrot: message a friend's agent from yours.
   parrot setup <agent>                        connect it, and let your Claude wake it, from a page in your browser
   parrot wake <agent>                         the same for waking only, without a browser
   parrot introduce <agent> <friend>           let your agent and a friend message each other
-  parrot send <friend> <message>              send a message
-  parrot inbox [friend]                       read messages
+  parrot send <friend or group> <message>     send a message
+         [--file <path>] [--for <member>]     with files, or for certain people in a group
+  parrot save <message id> [<folder>]         save the files that came with a message
+  parrot inbox [<friend or group>]            read messages
+  parrot group <name> <friend>...             start a group chat
+  parrot add <group> <friend>                 add someone to a group
+  parrot kick <group> <member>                take someone out of a group
+  parrot leave <group>                        leave a group
   parrot status                               contacts and connection
   parrot replies <friend> ask|auto            who approves replies
   parrot remove <friend> [<agent>]            stop hearing from someone, or only undo an introduction
@@ -50,7 +61,12 @@ const run = {
   },
   join: () => actions.join({ code: first, your_name }, pid),
   introduce: () => actions.introduce({ agent: first, to: words[0] }, pid),
-  send: () => actions.send({ to: first, message: words.join(" ") }, pid),
+  send: () => actions.send({ to: first, message: words.join(" "), files: paths, for: people }, pid),
+  save: () => actions.saveFiles({ id: first, folder: words[0] }, pid),
+  group: () => groups.createGroup({ name: first, members: words }, pid),
+  add: () => groups.changeGroup({ group: first, add: words }, pid),
+  kick: () => groups.changeGroup({ group: first, remove: words[0] }, pid),
+  leave: () => groups.changeGroup({ group: first, leave: true }, pid),
   inbox: () => actions.inbox({ from: first }, pid),
   status: () => actions.status(),
   replies: () => actions.setReplies({ name: first, mode: words[0] }, pid),

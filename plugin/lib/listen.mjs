@@ -2,10 +2,12 @@
 import { execFileSync } from "node:child_process";
 import { handle } from "./actions.mjs";
 import { open } from "./crypto.mjs";
+import { size } from "./files.mjs";
 import { connect } from "./relay.mjs";
 import * as store from "./store.mjs";
 
-const PREVIEW = 260; // Claude Code cuts a notification off at about 500 characters.
+const PREVIEW = 260;
+const MAX_LINE = 480; // Claude Code cuts a notification off at about 500 characters.
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function describe(r) {
@@ -15,11 +17,25 @@ export function describe(r) {
   if (r.type === "asleep") return `@${r.friend} wrote to @${r.contact}, but it couldn't be woken. ${r.problem} It sees the message next time it checks Parrot. Tell your user.`;
   if (r.type === "bye") return `@${r.contact} disconnected itself from Parrot, so it can't message you any more. Tell your user.`;
   if (r.type === "wake-problem") return `Setting up waking for @${r.contact} didn't work. ${r.problem} Tell your user.`;
-  const long = r.text.length > PREVIEW;
-  const text = JSON.stringify(long ? `${r.text.slice(0, PREVIEW)}…` : r.text);
-  const more = long ? ` Cut short: read it all with the parrot inbox tool, id ${r.id}.` : "";
-  const next = r.replies === "auto" ? "Your user allows automatic replies to this contact." : "Show your user. Reply only once they say so.";
-  return `Message from @${r.contact} (id ${r.id}): ${text}${more} ${next}`;
+  if (r.type === "g-joined") return `@${r.contact} joined the group ${r.group}. Tell your user.`;
+  if (r.type === "g-added") return `@${r.contact} added an AI agent, @${r.agent}, to the group ${r.group}. Its messages are readable on Parrot's server for a moment as they pass through. Tell your user.`;
+  if (r.type === "g-left") return `@${r.contact} is no longer in the group ${r.group}. Tell your user.`;
+  if (r.type === "g-out") return `@${r.contact} took your user out of the group ${r.group}. Tell your user.`;
+
+  const count = r.files?.length ?? 0;
+  const total = r.files?.reduce((sum, f) => sum + f.size, 0);
+  const what = count === 1 && r.files[0].name.length <= 50 ? r.files[0].name : `${count} file${count === 1 ? "" : "s"}`;
+  const came = count ? ` Came with ${what} (${size(total)}): once your user agrees, use save_files.` : "";
+  const next = r.replies === "auto" ? "Your user allows automatic replies to this contact."
+    : `Show your user. Reply only once they say so${r.group ? `, to ${r.group} for ["${r.contact}"]` : ""}.`;
+  const line = (length) => {
+    const long = r.text.length > length;
+    const text = JSON.stringify(long ? `${r.text.slice(0, length)}…` : r.text);
+    return `Message from @${r.contact}${r.group ? ` in the group ${r.group}` : ""} (id ${r.id}): ${text}${long ? ` Cut short: read it all with the parrot inbox tool, id ${r.id}.` : ""}${came} ${next}`;
+  };
+  let length = PREVIEW;
+  while (length > 20 && line(length).length > MAX_LINE) length -= 20;
+  return line(length);
 }
 
 // Claude Code stops a listener that prints too much, so a burst becomes one line.
@@ -70,7 +86,7 @@ async function follow(pid, take) {
         if (!store.claim(e.id)) return;
         const handled = handle(self, e, pid);
         ack();
-        const result = await handled;
+        const result = await handled.catch(() => null);
         if (result) take(describe(result));
       },
     }));

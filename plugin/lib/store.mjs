@@ -7,7 +7,7 @@ import { join } from "node:path";
 export const home = process.env.PARROT_HOME || join(homedir(), ".parrot");
 const at = (...p) => join(home, ...p);
 
-for (const dir of ["", "contacts", "invites", "sessions", "claims", "links"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
+for (const dir of ["", "contacts", "invites", "sessions", "claims", "links", "groups", "files"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
 chmodSync(home, 0o700);
 
 function readJson(path) {
@@ -38,9 +38,28 @@ export const removeContact = (name) => rmSync(at("contacts", `${cleanName(name)}
 export function freeName(wanted) {
   const base = cleanName(wanted) || "friend";
   let name = base;
-  for (let n = 2; contact(name); n++) name = `${base}-${n}`;
+  for (let n = 2; contact(name) || group(name); n++) name = `${base}-${n}`;
   return name;
 }
+
+// Groups and contacts share one set of names, so "tell founders" can only mean one thing.
+export const groups = () => readAll("groups").sort((a, b) => a.name.localeCompare(b.name));
+export const group = (name) => (cleanName(name) ? readJson(at("groups", `${cleanName(name)}.json`)) : null);
+export const groupById = (id) => groups().find((g) => g.id === id) ?? null;
+export const saveGroup = (g) => writeJson(at("groups", `${g.name}.json`), g);
+export const removeGroup = (name) => rmSync(at("groups", `${cleanName(name)}.json`), { force: true });
+// Reads, changes and saves without a pause, so messages that arrive together don't undo each other's changes.
+export function updateGroup(id, change) {
+  const g = groupById(id);
+  if (!g) return null;
+  change(g);
+  saveGroup(g);
+  return g;
+}
+
+// Where a received file was saved.
+export const savedFile = (id) => readJson(at("files", `${id}.json`));
+export const saveFile = (id, value) => writeJson(at("files", `${id}.json`), value);
 
 export const saveInvite = (id, value) => writeJson(at("invites", `${id}.json`), value);
 export const invite = (id) => (/^[0-9a-f]{64}$/.test(id) ? readJson(at("invites", `${id}.json`)) : null);

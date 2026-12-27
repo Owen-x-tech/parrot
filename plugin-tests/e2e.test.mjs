@@ -1,48 +1,18 @@
-// Two people, one stranger, and the real relay running locally. Run: node --test plugin-tests/e2e.test.mjs
+// Two people, their agents, one stranger, and the real relay running locally. Run: node --test plugin-tests/*.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createIdentity, seal, signText } from "../plugin/lib/crypto.mjs";
+import { cli, sleep, until, world } from "./world.mjs";
 
-const root = new URL("..", import.meta.url).pathname;
-const cli = join(root, "plugin/parrot.mjs");
-const tmp = mkdtempSync(join(tmpdir(), "parrot-test-"));
-const PORT = 8798;
-const RELAY = `http://127.0.0.1:${PORT}`;
-const kids = new Set();
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (check, what, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const v = await check(); if (v) return v; } assert.fail(`timed out: ${what}`); };
-const run = (cmd, args, opts) => { const p = spawn(cmd, args, opts); kids.add(p); p.on("exit", () => kids.delete(p)); return p; };
-
-let relay;
-async function startRelay() {
-  relay = run(join(root, "relay/node_modules/.bin/wrangler"), ["dev", "--port", String(PORT), "--persist-to", join(tmp, "relay"), "--show-interactive-dev-session=false"], { cwd: join(root, "relay"), stdio: "ignore", detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" } });
-  await until(() => fetch(`${RELAY}/v1/health`).then((r) => r.ok, () => false), "relay start", 30_000);
-}
-const stopRelay = async () => { try { process.kill(-relay.pid, "SIGKILL"); } catch {} await sleep(300); };
-
-const env = (who, pid) => { const e = { ...process.env, PARROT_HOME: join(tmp, who), PARROT_RELAY: RELAY, PARROT_CODEX: join(tmp, "codex") }; delete e.CLAUDE_PID; if (pid) e.CLAUDE_PID = String(pid); return e; };
-const parrot = (who, args, pid, input) => {
-  try { const out = execFileSync("node", [cli, ...args], { env: env(who, pid), encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }); return out.startsWith("{") ? JSON.parse(out) : out; } catch (e) { return { error: e.stderr.trim() }; }
-};
-// A stand-in for an open Claude session: a process id, its listener, and the lines that would wake it.
-function claude(who) {
-  const proc = run("sleep", ["600"], { stdio: "ignore" });
-  const lines = [];
-  const listener = run("node", [cli, "listen"], { env: env(who, proc.pid) });
-  listener.stdout.on("data", (d) => lines.push(...d.toString().split("\n").filter(Boolean)));
-  listener.stderr.on("data", (d) => lines.push(`STDERR ${d}`));
-  return { pid: proc.pid, lines, listener, types: (prompt) => parrot(who, ["hook"], proc.pid, JSON.stringify({ prompt })), got: (text, ms) => until(() => lines.find((l) => l.includes(text)), `${who} to hear "${text}"`, ms), close: () => { proc.kill("SIGKILL"); listener.kill(); } };
-}
-const listening = (who, n) => until(() => parrot(who, ["status"]).listening_sessions === n, `${who} sessions = ${n}`);
+const { tmp, RELAY, run, startRelay, stopRelay, env, parrot, claude, listening, cleanUp } = world(8798);
 
 let owen, sam, code;
 before(startRelay);
-after(async () => { for (const k of kids) k.kill("SIGKILL"); await stopRelay(); rmSync(tmp, { recursive: true, force: true }); });
+after(cleanUp);
 
 test("a friend joins with one code, no account, and both sides hear about it", async () => {
   owen = claude("owen"); sam = claude("sam");
@@ -513,7 +483,7 @@ test("works as an MCP server, and agents without a listener can still check", as
   p.stdout.on("data", (d) => d.toString().split("\n").filter(Boolean).forEach((l) => { const m = JSON.parse(l); answers[m.id] = m.result; }));
   const ask = async (id, method, params) => { p.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`); return until(() => answers[id], method); };
   assert.equal((await ask(1, "initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "codex" } })).protocolVersion, "2025-06-18");
-  assert.deepEqual((await ask(2, "tools/list")).tools.map((t) => t.name), ["send", "inbox", "status", "invite", "join", "connect_agent", "introduce", "set_replies", "remove_contact"]);
+  assert.deepEqual((await ask(2, "tools/list")).tools.map((t) => t.name), ["send", "save_files", "inbox", "status", "invite", "join", "connect_agent", "introduce", "create_group", "change_group", "set_replies", "remove_contact"]);
   await sleep(500);
   assert.match((await ask(3, "tools/call", { name: "inbox", arguments: {} })).content[0].text, /SECRETPHRASE/);
 });
