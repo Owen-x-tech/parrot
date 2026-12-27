@@ -107,6 +107,14 @@ test("a sender can't choose where a file goes, and damaged files are refused", a
   assert.ok(!stored.includes("FILEPHRASE"));
 });
 
+// The invite is longer than a notification, so the code is in the inbox, like a Claude would find it.
+const invite = async (who) => {
+  await people[who].got("invites you to the group Founders");
+  const { text } = parrot(who, ["inbox", "owen"]).messages.findLast((m) => m.text.includes("the group Founders"));
+  assert.ok(text.indexOf("update it first") < text.indexOf("join parrot"));
+  return text.match(/join parrot ([\w-]{22})/)[1];
+};
+
 let grok, bot;
 test("friends join a group by accepting, and it connects them with each other", async () => {
   grok = await agent("owen", "Grok");
@@ -116,7 +124,6 @@ test("friends join a group by accepting, and it connects them with each other", 
   assert.match(says("owen", ["group", "Founders", "nobody"]).error, /No Parrot contact/);
   const made = says("owen", ["group", "Founders", "sam", "alex", "grok"]);
   assert.equal(made.group, "founders");
-  const invite = async (who) => (await people[who].got("invites you to the group Founders")).match(/join parrot ([\w-]{22})/)[1];
   const forSam = await invite("sam"); const forAlex = await invite("alex");
   assert.match(says("owen", ["send", "founders", "anyone?"]).status["@grok"], /@grok was woken up/); // only the agent is in yet
 
@@ -246,8 +253,7 @@ test("people can be taken out or leave, and then hear nothing more", async () =>
 
   // Back in with a new invite. Disconnecting an agent takes it out of its groups.
   assert.ok(says("owen", ["add", "founders", "alex"]).invited["@alex"]);
-  const again = (await people.alex.got("invites you to the group")).match(/join parrot ([\w-]{22})/)[1];
-  assert.equal(says("alex", ["join", again]).joined, "founders");
+  assert.equal(says("alex", ["join", await invite("alex")]).joined, "founders");
   await until(() => group("owen").with.includes("@alex"), "alex to be back");
   says("owen", ["remove", "grok"]);
   await until(() => group("alex").with.join() === "@owen", "grok to be gone");

@@ -104,7 +104,7 @@ async function admit(self, id, people, pid) {
     const code = newInviteCode();
     // Versions before 4.8 can't join groups. The odd "from" makes them refuse the code instead of using it up.
     await call("PUT", `/v1/invite/${inviteId(code)}`, sealInvite(code, { from: { address: "a group", signPub: "" }, group: { id: g.id, name: g.name, by: self.address, members: cards(self, g) } }));
-    status[`@${c.name}`] = (await send({ to: c.name, message: `${nice(self.name)} invites you to the group ${label} on Parrot${who ? `, with ${who}` : ""}. To join, tell your Claude: join parrot ${code}\n\nJoining also connects you with the others in it. The code works for 7 days. It needs Parrot 4.8 or newer. To update: ${UPDATE}, then open a new chat.${g.members.some((m) => m.of) ? ` ${READABLE}` : ""}` }, pid)).status;
+    status[`@${c.name}`] = (await send({ to: c.name, message: `${nice(self.name)} invites you to the group ${label} on Parrot${who ? `, with ${who}` : ""}. This needs Parrot 4.8. If yours is older, update it first (${UPDATE}) and open a new chat. Then, to join, tell your Claude: join parrot ${code}\n\nJoining also connects you with the others in it. The code works for 7 days.${g.members.some((m) => m.of) ? ` ${READABLE}` : ""}` }, pid)).status;
   }
   return status;
 }
