@@ -11,6 +11,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export function describe(r) {
   if (r.type === "join") return `@${r.contact} accepted your Parrot invite. You can message each other now. Tell your user.`;
   if (r.type === "awake") return `@${r.contact} is set up: it wakes when you message it. Tell your user.`;
+  if (r.type === "met") return `@${r.friend} accepted your introduction: @${r.contact} and @${r.friend} can message each other now. Tell your user.`;
+  if (r.type === "asleep") return `@${r.friend} wrote to @${r.contact}, but it couldn't be woken. ${r.problem} It sees the message next time it checks Parrot. Tell your user.`;
   if (r.type === "bye") return `@${r.contact} disconnected itself from Parrot, so it can't message you any more. Tell your user.`;
   if (r.type === "wake-problem") return `Setting up waking for @${r.contact} didn't work. ${r.problem} Tell your user.`;
   const long = r.text.length > PREVIEW;
@@ -63,7 +65,7 @@ async function follow(pid, take) {
       onMessage: async (e, ack) => {
         if (store.claimed(e.id)) return ack();
         let re;
-        try { re = open(self, e).re; } catch { return ack(); }
+        try { if (!e.ring) re = open(self, e).re; } catch { return ack(); }
         await wait(delayFor(pid, re));
         if (!store.claim(e.id)) return;
         const handled = handle(self, e, pid);

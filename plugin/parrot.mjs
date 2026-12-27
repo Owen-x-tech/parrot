@@ -18,11 +18,12 @@ const HELP = `Parrot: message a friend's agent from yours.
   parrot connect <agent>                      let your Grok, Muse, Codex… message your Claude
   parrot setup <agent>                        connect it, and let your Claude wake it, from a page in your browser
   parrot wake <agent>                         the same for waking only, without a browser
+  parrot introduce <agent> <friend>           let your agent and a friend message each other
   parrot send <friend> <message>              send a message
   parrot inbox [friend]                       read messages
   parrot status                               contacts and connection
   parrot replies <friend> ask|auto            who approves replies
-  parrot remove <friend>                      stop hearing from someone
+  parrot remove <friend> [<agent>]            stop hearing from someone, or only undo an introduction
   parrot mcp                                  run as an MCP server, for other agents`;
 
 const run = {
@@ -48,11 +49,12 @@ const run = {
     return actions.setWake({ name: first, url: await ask("Webhook address: "), key: await ask("Webhook key (hidden): ", true) });
   },
   join: () => actions.join({ code: first, your_name }, pid),
+  introduce: () => actions.introduce({ agent: first, to: words[0] }, pid),
   send: () => actions.send({ to: first, message: words.join(" ") }, pid),
   inbox: () => actions.inbox({ from: first }, pid),
   status: () => actions.status(),
   replies: () => actions.setReplies({ name: first, mode: words[0] }, pid),
-  remove: () => actions.remove({ name: first }, pid),
+  remove: () => actions.remove({ name: first, from: words[0] }, pid),
 };
 
 if (command === "mcp") (await import("./lib/mcp.mjs")).serve(pid);

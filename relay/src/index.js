@@ -12,6 +12,7 @@ const PER_MINUTE = 60;
 const DAY = 86_400_000;
 const MESSAGE_TTL = 30 * DAY;
 const INVITE_TTL = 7 * DAY;
+const RING_AGAIN = 10 * 60_000;
 
 const json = (value, status = 200) => Response.json(value, { status });
 const fail = (error, status) => json({ error }, status);
@@ -52,6 +53,8 @@ export class Mailbox extends DurableObject {
   async push(envelope) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
+    const agent = await this.ctx.storage.get("agent");
+    if (agent?.closed) return { error: "This agent isn't on Parrot any more.", status: 410 };
     sql.exec("DELETE FROM sends WHERE at < ?", now - 60_000);
     if (sql.exec("SELECT count(*) AS n FROM sends WHERE sender = ?", envelope.from).one().n >= PER_MINUTE) return { error: "Too many messages. Wait a minute.", status: 429 };
     if (sql.exec("SELECT count(*) AS n FROM messages").one().n >= MAX_QUEUED) return { error: "Their mailbox is full.", status: 429 };
@@ -64,13 +67,43 @@ export class Mailbox extends DurableObject {
       if (!ws.deserializeAttachment()?.authed) continue;
       try { ws.send(JSON.stringify({ t: "msg", e: envelope })); online++; } catch {}
     }
+    if (agent && Object.hasOwn(agent.friends, envelope.from)) await this.ring(agent, envelope, now);
     return { online };
+  }
+
+  // Set only on an agent's mailbox: who owns it, and the friends it was introduced to. A friend counts as accepted once
+  // they have written, because joining sends the first message.
+  async befriend(owner, address) {
+    const agent = (await this.ctx.storage.get("agent")) ?? { owner, friends: {}, rungAt: 0 };
+    if (Object.hasOwn(agent.friends, address)) return;
+    await this.ctx.storage.put("agent", { ...agent, friends: { ...agent.friends, [address]: 0 } });
+  }
+  async unfriend(address) {
+    const agent = await this.ctx.storage.get("agent");
+    if (!agent?.friends) return;
+    delete agent.friends[address];
+    await this.ctx.storage.put("agent", agent);
+  }
+  async accepted(address) { return Boolean((await this.ctx.storage.get("agent"))?.friends?.[address]); }
+  async close() { this.ctx.storage.sql.exec("DELETE FROM messages"); await this.ctx.storage.put("agent", { closed: true }); }
+
+  // A friend wrote to this agent. Only its owner's computer can wake it, so tell that computer, without the message.
+  // Once is enough until the agent has collected its messages.
+  async ring(agent, { from, to }, now) {
+    const first = !agent.friends[from];
+    if (!first && now - agent.rungAt < RING_AGAIN) return;
+    agent.friends[from] ||= now;
+    agent.rungAt = now;
+    await this.ctx.storage.put("agent", agent);
+    await this.env.MAILBOX.getByName(agent.owner).push({ v: 1, id: crypto.randomUUID(), from: to, ring: to, friend: from, first });
   }
 
   // For agents that collect over HTTP: hands over everything waiting and forgets it.
   async take() {
     const rows = this.ctx.storage.sql.exec("SELECT id, body FROM messages ORDER BY at, rowid").toArray();
     for (const { id } of rows) this.ctx.storage.sql.exec("DELETE FROM messages WHERE id = ?", id);
+    const agent = await this.ctx.storage.get("agent");
+    if (agent?.rungAt) await this.ctx.storage.put("agent", { ...agent, rungAt: 0 });
     return rows.map((r) => JSON.parse(r.body));
   }
 
@@ -147,15 +180,22 @@ export default {
       return handleAgent(request, env.AGENT.getByName(await agentId(link[2])), link[2], link[1] === "a", link[3]);
     }
 
-    const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})$/);
+    const agent = pathname.match(/^\/v1\/agent\/([0-9a-f]{64})(?:\/friends\/([0-9a-f]{40}))?$/);
     if (agent) {
       const stub = env.AGENT.getByName(agent[1]);
-      // Knowing the id isn't enough to look at or switch off a link: only the owner and the agent have its secret.
-      if (request.method === "DELETE" || request.method === "GET") {
-        const secret = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{22})$/)?.[1];
+      const friend = agent[2];
+      // Knowing the id isn't enough to look at, change or switch off a link: only the owner and the agent have its secret.
+      const secret = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{22})$/)?.[1];
+      if (friend || request.method === "DELETE" || request.method === "GET") {
         if (!secret || (await agentId(secret)) !== agent[1]) return fail("This needs the agent's private link. Update Parrot, then try again.", 403);
       }
-      if (request.method === "DELETE") { await stub.clear(); return json({ ok: true }); }
+      if (friend) {
+        const blob = request.method === "PUT" ? await readBody(request) : null;
+        if (request.method !== "DELETE" && (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096)) return fail("Bad request.", 400);
+        const result = blob ? await stub.befriend(secret, friend, { iv: blob.iv, ct: blob.ct }) : await stub.unfriend(secret, friend);
+        return result.error ? fail(result.error, result.status) : json({ ok: true });
+      }
+      if (request.method === "DELETE") { await stub.clear(secret); return json({ ok: true }); }
       if (request.method === "GET") { const info = await stub.info(); return info ? json(info) : fail("Not found.", 404); }
       const blob = request.method === "PUT" ? await readBody(request) : null;
       if (typeof blob?.iv !== "string" || typeof blob?.ct !== "string" || blob.ct.length > 4096) return fail("Bad request.", 400);

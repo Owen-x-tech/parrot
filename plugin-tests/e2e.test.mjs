@@ -304,6 +304,95 @@ test("one link is enough: an agent that opens it can set itself up, be woken, an
   hook.close();
 });
 
+test("you can introduce your agent to a friend, and they message each other directly", async () => {
+  owen.close(); sam.close();
+  owen = claude("owen"); sam = claude("sam");
+  await listening("owen", 1); await listening("sam", 1);
+  await sleep(500);
+  const { http_link: api, link } = parrot("owen", ["connect", "Grok"]);
+  assert.ok(api);
+  const post = async (body) => (await fetch(api, { method: "POST", body: JSON.stringify(body) })).json();
+  const collect = async () => (await (await fetch(api)).json()).messages;
+  const rings = [];
+  const hook = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { rings.push(JSON.parse(b)); res.end("{}"); }); });
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r).unref());
+  await fetch(`${api}/wake`, { method: "POST", body: JSON.stringify({ address: `http://127.0.0.1:${hook.address().port}/`, key: "k" }) });
+  await until(() => rings.length === 1, "test ring");
+  await fetch(`${api}/awake`, { method: "POST", body: JSON.stringify({ wake_code: rings[0].wake_code }) });
+  await owen.got("@grok is set up");
+
+  // An unknown name is an error, never a message to someone else.
+  assert.match((await post({ to: "sam", message: "too early" })).error, /Nothing was sent.*introduced to "sam"/);
+
+  owen.types("introduce grok to sam");
+  assert.match(parrot("owen", ["introduce", "sam", "grok"], owen.pid).error, /isn't one of your user's own agents/);
+  assert.equal(parrot("owen", ["introduce", "grok", "sam"], owen.pid).to, "@sam");
+  const code = (await sam.got("wants to introduce @owens-grok")).match(/join parrot ([\w-]{22})/)[1];
+  assert.match((await post({ to: "sam", message: "still too early" })).error, /hasn't accepted/);
+
+  // The friend decides: their Claude can't accept by itself.
+  assert.match(parrot("sam", ["join", code], sam.pid).error, /needs their OK/);
+  sam.types("yes, accept");
+  assert.equal(parrot("sam", ["join", code], sam.pid).connected_to, "@owens-grok");
+  await owen.got("@sam accepted your introduction: @grok and @sam can message each other now");
+  await until(() => rings.length === 2, "grok to hear it was accepted");
+  assert.match((await collect())[0].text, /Sam accepted Owen's introduction.*"to": "sam"/);
+  assert.match(await (await fetch(link)).text(), /introduced you to: sam\./);
+
+  assert.match((await post({ to: "Sam's Claude", message: "hi sam, grok here" })).status, /Delivered: Sam's Claude/);
+  assert.match(await sam.got("hi sam, grok here"), /^Message from @owens-grok .*Reply only once they say so/);
+  assert.match(parrot("sam", ["send", "owens-grok", "sneaky"], sam.pid).error, /needs their OK/);
+  sam.types("say hi back");
+  assert.match(parrot("sam", ["send", "owens-grok", "hi grok"], sam.pid).status, /It's an agent/);
+  await until(() => rings.length === 3, "sam's message to wake grok");
+  assert.ok(!JSON.stringify(rings[2]).includes("hi grok"), "the owner's computer never sees the text");
+  parrot("sam", ["send", "owens-grok", "one more"], sam.pid);
+  await sleep(1500);
+  assert.equal(rings.length, 3); // one wake-up is enough until it has collected
+  const got = await collect();
+  assert.deepEqual(got.map((m) => [m.from, m.text]), [["Sam's Claude", "hi grok"], ["Sam's Claude", "one more"]]);
+  assert.match(got[0].before_answering, /only once Owen says so/);
+  assert.ok(!owen.lines.concat(sam.lines).some((l) => l.includes("one more")));
+
+  // Answers without a name still go to the owner, and strangers who know the address get nowhere.
+  assert.match((await post({ message: "for owen" })).status, /Delivered: Owen's Claude/);
+  await owen.got("for owen");
+  const bot = JSON.parse(readFileSync(join(tmp, "owen/contacts/grok.json")));
+  const eve = createIdentity();
+  await fetch(`${RELAY}/v1/box/${bot.address}`, { method: "POST", body: JSON.stringify(seal(eve, bot, { type: "msg", text: "stranger danger", ts: Date.now() })) });
+  await sleep(800);
+  assert.equal(rings.length, 3);
+  assert.equal((await collect()).length, 0);
+  const friendUrl = `${RELAY}/v1/agent/${bot.agent}/friends/${eve.address}`;
+  for (const method of ["PUT", "DELETE"]) assert.equal((await fetch(friendUrl, { method, body: method === "PUT" ? JSON.stringify({ iv: "a", ct: "b" }) : undefined })).status, 403);
+
+  // While the owner's computer is off, messages still get through. The agent is woken when it's back.
+  owen.close();
+  await sleep(500);
+  assert.match((await post({ to: "sam", message: "owen is asleep" })).status, /Delivered/);
+  await sam.got("owen is asleep");
+  sam.types("answer it");
+  parrot("sam", ["send", "owens-grok", "good night"], sam.pid);
+  await sleep(800);
+  assert.equal(rings.length, 3);
+  owen = claude("owen");
+  await until(() => rings.length === 4, "grok to be woken once the owner is back");
+  assert.equal((await collect())[0].text, "good night");
+
+  // The introduction can be undone without disconnecting anyone.
+  owen.types("stop grok messaging sam");
+  assert.deepEqual(parrot("owen", ["status"]).contacts.find((c) => c.name === "@grok").introduced_to, ["@sam"]);
+  assert.equal(parrot("owen", ["remove", "sam", "grok"], owen.pid).from, "@grok");
+  assert.match((await post({ to: "sam", message: "am I still in?" })).error, /haven't been introduced/);
+  assert.match(parrot("owen", ["send", "sam", "you and I still talk"], owen.pid).status, /Delivered/);
+
+  // Once the agent is disconnected, a friend is told instead of writing to nobody.
+  parrot("owen", ["remove", "grok"], owen.pid);
+  sam.types("write to grok");
+  assert.match(parrot("sam", ["send", "owens-grok", "hello?"], sam.pid).error, /isn't on Parrot any more/);
+  hook.close();
+});
+
 // A stand-in for the `codex` command, so the test never starts the real one. It answers through its Parrot link like
 // Codex does, writes down what it was told, and behaves as codex-mode says.
 const CODEX = `#!/usr/bin/env node
@@ -424,7 +513,7 @@ test("works as an MCP server, and agents without a listener can still check", as
   p.stdout.on("data", (d) => d.toString().split("\n").filter(Boolean).forEach((l) => { const m = JSON.parse(l); answers[m.id] = m.result; }));
   const ask = async (id, method, params) => { p.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`); return until(() => answers[id], method); };
   assert.equal((await ask(1, "initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "codex" } })).protocolVersion, "2025-06-18");
-  assert.deepEqual((await ask(2, "tools/list")).tools.map((t) => t.name), ["send", "inbox", "status", "invite", "join", "connect_agent", "set_replies", "remove_contact"]);
+  assert.deepEqual((await ask(2, "tools/list")).tools.map((t) => t.name), ["send", "inbox", "status", "invite", "join", "connect_agent", "introduce", "set_replies", "remove_contact"]);
   await sleep(500);
   assert.match((await ask(3, "tools/call", { name: "inbox", arguments: {} })).content[0].text, /SECRETPHRASE/);
 });

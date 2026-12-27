@@ -41,7 +41,11 @@ There are no accounts or passwords. Your identity is a pair of keys in
   Grok from Parrot", which switches the link off.
 - **The relay handles your own agents' messages in readable form** for a moment
   while it passes them on, because those agents can't encrypt on your computer.
-  It stores them encrypted.
+  It stores them encrypted. This includes messages with friends you introduced
+  the agent to.
+- **An introduced agent is only told to message friends when you ask.** Parrot
+  can't check that. It can only reach friends you introduced it to who accepted,
+  and their Claude still asks them before it replies.
 - **The relay sees which addresses talk,** when, and how much.
 
 ## What's never in the repo

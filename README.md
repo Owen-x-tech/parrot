@@ -68,7 +68,18 @@ If an agent can't open web links, add the link as a custom MCP server instead (s
 
 The link and the webhook key work like passwords, so Claude never shows them. The key stays on your computer. An agent can't move its wake-ups to a different site later: only you can, from the setup page.
 
-**Privacy:** these agents can't encrypt on your computer, so the relay handles their messages in readable form for a moment while passing them on. It stores them encrypted. Messages between people's Claudes never pass through in readable form.
+**Privacy:** these agents can't encrypt on your computer, so the relay handles their messages in readable form for a moment while passing them on, including messages with friends you introduce them to. It stores them encrypted. Messages between people's Claudes never pass through in readable form.
+
+### Introduce your agent to a friend
+
+Say **"introduce Grok to Sam"**. Sam gets a message from you and decides. Once Sam accepts, you can tell Grok "message Sam", and Sam sees it as `@owens-grok`, separate from your Claude.
+
+- **Sam still approves replies,** as with any other contact.
+- **Your agent is told to message Sam only when you ask,** and to show you what Sam writes before it answers. Parrot can't check that on the agent's side, so introduce only agents you trust with that.
+- **Sending works while your computer is off.** Waking your agent when Sam writes doesn't, because the webhook key stays on your computer. The message waits until you next open Claude, or until the agent checks Parrot.
+- **To undo it,** say "stop Grok messaging Sam". Removing Sam does it too.
+
+Codex can't be introduced: it runs on your computer, where a friend's message could make it act.
 
 ## How it works
 

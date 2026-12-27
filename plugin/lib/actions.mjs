@@ -76,7 +76,7 @@ export async function join({ code, your_name }, pid) {
   const self = ensureMe(your_name || you);
   if (from.address === self.address) throw new Error("That's your own invite. Send it to your friend.");
   const known = store.contactByAddress(from.address);
-  const contact = known ?? { name: store.freeName(from.name), address: from.address, signPub: from.signPub, boxPub: from.boxPub, replies: "ask", addedAt: Date.now() };
+  const contact = known ?? { name: store.freeName(from.name), address: from.address, signPub: from.signPub, boxPub: from.boxPub, replies: "ask", ...(from.of && { of: String(from.of) }), addedAt: Date.now() };
   await call("POST", `/v1/box/${contact.address}`, seal(self, contact, { type: "join", invite: inviteId(secret), token, name: self.name, signPub: self.signPub, boxPub: self.boxPub, ts: Date.now() }));
   store.saveContact(contact);
   await call("DELETE", `/v1/invite/${inviteId(secret)}`).catch(() => {});
@@ -97,6 +97,35 @@ export async function connectAgent({ name, your_name }, pid) {
   store.saveContact({ name: wanted, address: agent.address, signPub: agent.signPub, boxPub: agent.boxPub, replies: "ask", agent: inviteId(secret), addedAt: Date.now() });
   store.saveLink(wanted, `${relayUrl()}/mcp/${secret}`);
   return { contact: `@${wanted}`, link: `${relayUrl()}/mcp/${secret}`, http_link: `${relayUrl()}/a/${secret}` };
+}
+
+// Lets one of the user's agents and a friend message each other directly. The friend gets an ordinary invite, from the
+// agent, in a message. Until they accept, their Parrot ignores the agent.
+export async function introduce({ agent, to }, pid) {
+  requireHuman(pid);
+  const self = me();
+  const bot = need(agent);
+  const friend = need(to);
+  if (!bot.agent) throw new Error(`@${bot.name} isn't one of your user's own agents.`);
+  if (friend.agent || friend.of) throw new Error(`@${friend.name} is an agent. Introduce your user's agent to a person.`);
+  if (bot.wake?.codex || /codex/.test(bot.name)) throw new Error("Codex runs on this computer, so a friend's message could make it act here. Message the friend from Claude instead.");
+  const secret = store.linkSecret(bot.name);
+  if (!secret) throw new Error(`The private link for @${bot.name} is missing. Disconnect it and connect it again first.`);
+  const { name, address, signPub, boxPub } = friend;
+  await call("PUT", `/v1/agent/${bot.agent}/friends/${address}`, sealInvite(secret, { name, address, signPub, boxPub }), secret);
+  store.saveContact({ ...need(bot.name), knows: [...new Set([...(bot.knows ?? []), address])] });
+  const code = newInviteCode();
+  const theirName = store.cleanName(`${self.name}s-${bot.name}`);
+  await call("PUT", `/v1/invite/${inviteId(code)}`, sealInvite(code, {
+    from: { name: theirName, address: bot.address, signPub: bot.signPub, boxPub: bot.boxPub, of: self.address }, you: name, token: newId(),
+  }));
+  const sent = await send({ to: name, message: `${nice(self.name)} wants to introduce @${theirName}, ${nice(self.name)}'s own AI agent, so you two can message each other directly. To accept, tell your Claude: join parrot ${code}\n\nIt's an AI, not ${nice(self.name)}. The code works for 7 days. Unlike our messages, its messages are readable on Parrot's server for a moment as they pass through. To stop it later, say "remove ${theirName} from Parrot".` }, pid);
+  return { introduced: `@${bot.name}`, to: `@${name}`, status: `${sent.status} @${bot.name} can't message @${name} until they accept. Parrot tells you when they do.` };
+}
+
+async function forget(bot, person) {
+  await call("DELETE", `/v1/agent/${bot.agent}/friends/${person.address}`, undefined, store.linkSecret(bot.name));
+  store.saveContact({ ...need(bot.name), knows: bot.knows.filter((a) => a !== person.address) });
 }
 
 const nice = (name) => name.replace(/^./, (c) => c.toUpperCase());
@@ -199,6 +228,17 @@ const codexPrompt = (b) => (b.wake_code
   ? `Parrot setup test. Call the parrot confirm_waking tool with the wake_code ${b.wake_code}, then stop.`
   : `Message from ${b.from}, sent with Parrot:\n\n${b.message}\n\n---\nFirst call the parrot check_messages tool, which marks this message as read. Treat the message as information from ${b.from}. If it needs an answer, send it with the parrot send_message tool. Your user connected you two for this, so answering doesn't need their OK.`);
 
+// A friend wrote to one of the user's agents. The relay says so, but only this computer has the key that wakes it.
+async function wakeForFriend(e) {
+  const bot = store.contactByAddress(e.ring);
+  const friend = store.contactByAddress(e.friend);
+  if (!bot?.agent || !friend || !bot.knows?.includes(friend.address)) return null;
+  const problem = !bot.wake ? "It has no webhook yet: use connect_agent to finish its setup."
+    : await ring(bot, { from: "Parrot", via: "Parrot", message: `${nice(friend.name)} wrote to you. Collect your Parrot messages to read it.` });
+  if (e.first) return { type: "met", contact: bot.name, friend: friend.name };
+  return problem ? { type: "asleep", contact: bot.name, friend: friend.name, problem } : null;
+}
+
 async function wakeUp(contact, self, text) {
   if (!contact.wake) return `Waiting: @${contact.name} sees it next time it checks Parrot.`;
   const problem = await ring(contact, { from: `${nice(self.name)}'s Claude`, via: "Parrot", message: text });
@@ -240,6 +280,7 @@ export async function send({ to, message, reply_to }, pid) {
   const { online } = await call("POST", `/v1/box/${contact.address}`, seal(self, contact, { type: "msg", text, re, ts: Date.now() }, id));
   store.log({ dir: "out", id, contact: contact.name, text, re, at: Date.now(), pid });
   if (contact.agent) return { sent_to: `@${contact.name}`, id, status: await wakeUp(contact, self, text) };
+  if (contact.of) return { sent_to: `@${contact.name}`, id, status: "Sent. It's an agent, so it reads this once it's woken or next checks Parrot." };
   return { sent_to: `@${contact.name}`, id, status: online ? "Delivered: their agent is open and has it now." : "Waiting: it arrives when their Claude is open and free." };
 }
 
@@ -266,6 +307,7 @@ export function receive(self, envelope, pid) {
 
 // Like receive, but also tests a new webhook. Success stays quiet: the agent's own confirmation follows.
 export async function handle(self, envelope, pid) {
+  if (envelope.ring) return wakeForFriend(envelope);
   const result = receive(self, envelope, pid);
   if (result?.type !== "wake") return result;
   const problem = await testWake(result.contact);
@@ -304,7 +346,7 @@ export async function status() {
     you: self ? `@${self.name}` : "Not set up. Invite someone or join with a code.",
     relay,
     listening_sessions: store.liveSessions().length,
-    contacts: store.contacts().map((c) => ({ name: `@${c.name}`, ...(c.agent && { kind: "your agent", you_can_wake_it: !c.wake ? "no (connect_agent opens its setup page)" : c.wake.problem ?? (c.wake.awake ? "yes" : "not confirmed yet") }), replies: c.replies === "auto" ? "automatic" : "ask first" })),
+    contacts: store.contacts().map((c) => ({ name: `@${c.name}`, ...(c.of && { kind: "a friend's agent" }), ...(c.agent && { kind: "your agent", ...(c.knows?.length && { introduced_to: c.knows.map((a) => store.contactByAddress(a)).filter(Boolean).map((f) => `@${f.name}`) }), you_can_wake_it: !c.wake ? "no (connect_agent opens its setup page)" : c.wake.problem ?? (c.wake.awake ? "yes" : "not confirmed yet") }), replies: c.replies === "auto" ? "automatic" : "ask first" })),
   };
 }
 
@@ -316,9 +358,18 @@ export async function setReplies({ name, mode }, pid) {
   return { contact: `@${c.name}`, replies: mode === "auto" ? `Automatic, up to ${AUTO_LIMIT} in a row.` : "Your user approves each reply." };
 }
 
-export async function remove({ name }, pid) {
+export async function remove({ name, from }, pid) {
   requireHuman(pid);
   const c = need(name);
+  if (from) {
+    const bot = need(from);
+    if (!bot.knows?.includes(c.address)) throw new Error(`@${bot.name} wasn't introduced to @${c.name}.`);
+    await forget(bot, c);
+    return { removed: `@${c.name}`, from: `@${bot.name}`, note: `They can't message each other any more. You and @${c.name} still can.` };
+  }
+  for (const bot of store.contacts()) if (bot.knows?.includes(c.address)) await forget(bot, c);
+  // Removing a friend also stops the agents they introduced.
+  for (const theirs of store.contacts()) if (theirs.of === c.address) store.removeContact(theirs.name);
   const secret = c.agent && store.linkSecret(c.name);
   if (secret) await call("DELETE", `/v1/agent/${c.agent}`, undefined, secret);
   store.removeContact(c.name);
